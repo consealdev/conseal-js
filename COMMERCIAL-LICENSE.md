@@ -102,7 +102,7 @@ Licensees agree not to make false statements of fact about `conseal`, Codesense 
 
 ## Data and Privacy
 
-Codesense LLC does not collect, process, or retain any data that the licensee processes through the Software. `conseal` encrypts data on the devices of the licensee's end users, and its sync backend runs on infrastructure the licensee operates. For more information, see the Codesense LLC Privacy Policy at [my.codesense.dev/privacy](https://my.codesense.dev/privacy).
+Codesense LLC does not collect, process, or retain any data that the licensee processes through the Software. `conseal` encrypts data on the devices of the licensee's end users, and its sync backend runs on infrastructure the licensee operates. For more information, see the Codesense LLC Privacy Policy at [codesense.dev/privacy](https://codesense.dev/privacy/).
 
 ---
 
