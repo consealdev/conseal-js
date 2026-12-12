@@ -155,13 +155,16 @@ export class CircleClient
      * A key for sealing data of the app's own that only the passphrase opens: the AEK this device keeps unlocked for
      * syncing can't make it, since a script that uses that key can't read its bytes. The key is derived from the AEK, so
      * every device of the circle derives the same one from the same passphrase, and a different `purpose` gives an
-     * unrelated key. It is non-extractable and nothing of it is kept: call again, with the passphrase, whenever it's
-     * needed, and let go of it when the user's unlock is over.
+     * unrelated key. Nothing of it is kept: call again, with the passphrase, whenever it's needed, and let go of it when
+     * the user's unlock is over.
+     *
+     * The key is non-extractable unless `extractable` is true. Ask for an extractable one only to seal its bytes under
+     * another key, such as one from a passkey's PRF output, and use a non-extractable copy of it (`importAesKey`).
      *
      * Throws `WrongPassphraseError` when the passphrase doesn't open the key, and `DeviceNotRegisteredError` when the
      * device has to join or recover instead.
      */
-    public async deriveKey(passphrase: string, purpose: string): Promise<CryptoKey>
+    public async deriveKey(passphrase: string, purpose: string, extractable = false): Promise<CryptoKey>
     {
         if (purpose === '') throw new TypeError('deriveKey: a purpose is required, so keys for different uses stay apart.');
         const { secretKey, wrapped } = await this._ownKeys();
@@ -172,7 +175,7 @@ export class CircleClient
             { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: new TextEncoder().encode(`conseal-derived-key-v1:${purpose}`) },
             material,
             { name: 'AES-GCM', length: 256 },
-            false,
+            extractable,
             ['encrypt', 'decrypt'],
         );
     }
