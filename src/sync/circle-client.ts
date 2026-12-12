@@ -384,8 +384,9 @@ export class CircleClient
 }
 
 /**
- * Unwraps the AEK, non-extractable unless asked: a script that can use it still can't read its bytes. Only `unlock`
- * asks, once, to work out the commitment of a device that didn't keep one.
+ * Unwraps the AEK, non-extractable unless asked: a script that can use it still can't read its bytes. `unlock` asks,
+ * once, to work out the commitment of a device that didn't keep one, and `deriveKey` asks, to derive its key from the
+ * AEK's bytes.
  */
 async function unwrapAek(passphrase: string, wrapped: WrappedAEK, secretKey: Uint8Array, extractable = false): Promise<CryptoKey>
 {
