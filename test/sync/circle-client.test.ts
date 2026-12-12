@@ -1,4 +1,4 @@
-import { digest, generateMnemonic, importPublicKeyFromJwk, seal, sealMessage, toBase64, unseal } from '../../src/core/index.js';
+import { digest, generateMnemonic, importAesKey, importPublicKeyFromJwk, seal, sealMessage, toBase64, unseal } from '../../src/core/index.js';
 import { describe, expect, it } from 'vitest';
 import { CircleClient, type PendingJoin } from '../../src/sync/circle-client.js';
 import { MemoryCircleStore, type CircleStore } from '../../src/sync/circle-store.js';
@@ -264,6 +264,17 @@ describe('CircleClient', () => {
         const key = await phone.deriveKey(PASSPHRASE, 'secrets');
         expect(key.algorithm.name).toBe('AES-GCM');
         expect(await phone.status()).toBe('locked');
+    });
+
+    it('derives the same key as one whose bytes can be read, when asked, for sealing under another key', async () => {
+        const server = new FakeCircleServer();
+        const phone = device(server);
+        await phone.setup(PASSPHRASE);
+
+        const extractable = await phone.deriveKey(PASSPHRASE, 'secrets', true);
+        expect(extractable.extractable).toBe(true);
+        const copy = await importAesKey(new Uint8Array(await crypto.subtle.exportKey('raw', extractable)));
+        expect(await sameKey(copy, await phone.deriveKey(PASSPHRASE, 'secrets'))).toBe(true);
     });
 
     it('sends a device with no keys to join or recover when it is asked for a derived key', async () => {
