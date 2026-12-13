@@ -46,9 +46,6 @@ interface Answer
     result?: unknown;
 }
 
-/** An answer the test makes the next call to an endpoint get, in place of the real one, or `network` for none. */
-type Failure = Answer | 'network';
-
 const ACCESS_TOKEN_SECONDS = 4 * 60 * 60;
 
 /**
@@ -76,7 +73,7 @@ export class FakeDropbox
     private readonly _revisions = new Map<string, FakeFile>();
     private readonly _changes: Change[] = [];
     private readonly _cursors = new Map<string, CursorState>();
-    private readonly _failures = new Map<string, Failure[]>();
+    private readonly _failures = new Map<string, Answer[]>();
     private readonly _waiters = new Set<() => void>();
     private _epoch = 0;
     private _counter = 0;
@@ -85,7 +82,6 @@ export class FakeDropbox
         const endpoint = url.replace(/^https:\/\/[a-z]+\.dropbox(api)?\.com\/(2\/)?/, '');
         this.calls.push(endpoint);
         const failure = this._failures.get(endpoint)?.shift();
-        if (failure === 'network') throw new TypeError('Failed to fetch');
         const answer = failure ?? await this._answer(endpoint, init);
         const headers: Record<string, string> = {};
         if (answer.result !== undefined) headers['Dropbox-API-Result'] = JSON.stringify(answer.result);
@@ -93,8 +89,8 @@ export class FakeDropbox
         return new Response(body, { status: answer.status, headers });
     };
 
-    /** Makes the next call to `endpoint` fail: with Dropbox's answer, or offline. */
-    public failNext(endpoint: string, failure: Failure): void
+    /** Makes the next call to `endpoint` get `failure`, in place of Dropbox's own answer. */
+    public failNext(endpoint: string, failure: Answer): void
     {
         this._failures.set(endpoint, [...this._failures.get(endpoint) ?? [], failure]);
     }
@@ -139,14 +135,6 @@ export class FakeDropbox
     public remove(path: string): void
     {
         this._delete(path.toLowerCase());
-    }
-
-    /** A file's revision, `rev:<rev>` style, so a test can roll a file back as anyone with the login could. */
-    public restore(path: string, rev: string): void
-    {
-        const old = this._revisions.get(rev);
-        if (old === undefined) throw new Error(`No revision ${rev}.`);
-        this._write(path, old.bytes);
     }
 
     private async _answer(endpoint: string, init: RequestInit): Promise<Answer>
