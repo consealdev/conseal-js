@@ -65,7 +65,8 @@ type JoinFile =
  * A server keeps the circle's rules even against someone who has the user's sign-in; here the devices keep them, and
  * anyone with the Dropbox login can rewrite the files. The verification codes cover the commitment, so a rewritten
  * commitment or join makes the join fail and hands out no key. Nothing refuses a revoked device: it keeps the access
- * its Dropbox sign-in gives it, and the AEK it holds, until the user cuts its sign-in in Dropbox.
+ * its sign-ins on Dropbox give it, and the AEK it holds, until the user cuts every one of them in Dropbox: Dropbox's
+ * own apps on the device, its dropbox.com sessions, and the app's tokens.
  *
  * Every method throws `SyncTransportError` for an answer that isn't a success, and for a request the circle's rules
  * refuse, with the contract's status and code: `409 circle_exists`, `404 no_circle`, `404 unknown_join`,
