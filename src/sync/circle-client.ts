@@ -222,10 +222,10 @@ export class CircleClient
      * A key for sealing data of the app's own, derived from the AEK: every device of the circle derives the same one,
      * and a different `purpose` gives an unrelated key.
      *
-     * With `passphrase`, the AEK is opened with it, locked or not, and nothing is kept: the key is one that only the
-     * passphrase gives, since a script that uses the AEK held in the store can't read its bytes. Without it, the key
-     * comes from the AEK the client holds unlocked, which only a client with `aekInMemory` can derive from: it keeps the
-     * material for it beside the AEK, as non-extractable, and lets go of both on `lock`. The two ways give the same key.
+     * With `passphrase`, the AEK is opened with it, locked or not, and nothing is kept: a client that keeps the AEK in
+     * the store needs it, since a script that uses the AEK there can't read its bytes. Without it, the key comes from
+     * the AEK the client holds unlocked, which only a client with `aekInMemory` can derive from: it keeps the material
+     * for it beside the AEK, as non-extractable, and lets go of both on `lock`. The two ways give the same key.
      *
      * The key is non-extractable unless `extractable` is true, which needs the passphrase: without it, a script running
      * in the page could read the bytes of a key that still works after `lock`. Ask for an extractable one only to seal its
