@@ -26,7 +26,8 @@ type Mode = 'checking' | 'passphrase' | 'recovery' | 'choice';
  *
  * @fires unlock-done - this device is unlocked; `detail` is an `UnlockDoneDetail`
  * @fires needs-join - the user chose to add this device from another one: show `<conseal-join>`
- * @fires needs-passphrase - with `recovery`, the user went back from the recovery form: show the app's passphrase screen
+ * @fires needs-passphrase - with `recovery`, the user went back from the recovery form it opened on: show the app's
+ *   passphrase screen
  */
 @customElement('conseal-unlock')
 export class ConsealUnlock extends CircleElement
