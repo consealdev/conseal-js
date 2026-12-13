@@ -321,7 +321,7 @@ function transportError(status: number, error: ApiError): SyncTransportError
 /** JSON for a header: Dropbox takes it in ASCII only, with anything else written as a `\uXXXX` escape. */
 function asciiJson(value: unknown): string
 {
-    return JSON.stringify(value).replace(/[\u007f-￿]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
+    return JSON.stringify(value).replace(/[\u007f-\uffff]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
 function parseJson(endpoint: string, text: string): unknown

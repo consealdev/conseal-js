@@ -6,8 +6,9 @@ one that already holds it, and shares a key between users in channels. It syncs 
 and has the circle's screens as Lit components. The server stores and orders ciphertext it can't open.
 
 The server is [Conseal for ASP.NET Core](https://github.com/consealdev/conseal-dotnet), or any backend built to the same
-[contract](https://github.com/consealdev/conseal/tree/main/spec). With no server, the records and the circle are sealed files
-in the app's folder on the user's own Dropbox.
+[contract](https://github.com/consealdev/conseal/tree/main/spec). With no server, the records and the circle are files
+in the app's folder on the user's own Dropbox, which holds what a server would: ciphertext, wrapped keys, and the
+devices' names.
 
 ## Installation
 
@@ -81,7 +82,7 @@ await session.finish(passphrase);                                // the new devi
 ## Syncing through the user's Dropbox
 
 The browser signs in to the user's Dropbox, with no app secret, and keeps the tokens on the device. The transports read and
-write sealed files in the app's folder there:
+write the sealed records and the circle's files in the app's folder there:
 
 ```ts
 import {

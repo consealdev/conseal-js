@@ -188,9 +188,17 @@ export class DropboxSyncTransport implements SyncTransport
         if (!result.changes) return false;
 
         // Past the changes seen, before the app's sync reads them, so a change after this point wakes the next wait.
-        let listing = await this._listMore(cursor);
-        while (listing.hasMore) listing = await this._listMore(listing.cursor);
-        this._watchCursor = listing.cursor;
+        try
+        {
+            let listing = await this._listMore(cursor);
+            while (listing.hasMore) listing = await this._listMore(listing.cursor);
+            this._watchCursor = listing.cursor;
+        }
+        catch (error)
+        {
+            if (!(error instanceof SyncTransportError) || error.code !== 'invalid_cursor') throw error;
+            this._watchCursor = undefined;
+        }
         return true;
     }
 

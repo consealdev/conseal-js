@@ -56,8 +56,11 @@ type JoinFile =
  * - `circle/devices/<deviceId>.json`: a device's wrapped AEK, its name and platform. Revoking deletes it.
  * - `circle/joins/<challengeId>.json`: a join request, then its answer, written over the request's version so only
  *   one device answers it. Its time is Dropbox's clock, the `serverReceivedAt` the ceremony takes, and it expires 5
- *   minutes after it. The joining device deletes it once it has saved its key; a device listing joins deletes the
- *   files left over.
+ *   minutes after it; an approval starts a fresh 5 minutes for the joining device to finish. The joining device
+ *   deletes it once it has saved its key; a device listing joins deletes the files left over.
+ *
+ * A device or join file that doesn't parse, such as one edited by hand, is left out of the listings, as the sync
+ * transport passes over a record file that isn't a record's.
  *
  * A server keeps the circle's rules even against someone who has the user's sign-in; here the devices keep them, and
  * anyone with the Dropbox login can rewrite the files. The verification codes cover the commitment, so a rewritten
@@ -66,8 +69,9 @@ type JoinFile =
  *
  * Every method throws `SyncTransportError` for an answer that isn't a success, and for a request the circle's rules
  * refuse, with the contract's status and code: `409 circle_exists`, `404 no_circle`, `404 unknown_join`,
- * `409 join_not_pending`, `410 join_expired`, `409 join_not_authorized`, `409 join_mismatch`, `404 unknown_device`
- * and `400 last_device`. A `401` means the user has to sign in to Dropbox again.
+ * `409 join_not_pending`, `410 join_expired`, `409 join_not_authorized`, `403 join_mismatch` and `409 last_device`.
+ * Revoking a device that is gone already succeeds, so a retry is safe. A `401` means the user has to sign in to
+ * Dropbox again.
  */
 export class DropboxCircleTransport implements CircleTransport
 {
@@ -120,10 +124,12 @@ export class DropboxCircleTransport implements CircleTransport
     {
         if (challengeId !== undefined)
         {
-            const join = (await this._readJoin(this._joinPath(challengeId)))?.join;
-            if (join === undefined) throw new SyncTransportError(404, { code: 'unknown_join', message: 'There is no such join request.' });
+            const read = await this._readJoin(this._joinPath(challengeId));
+            if (read === undefined) throw new SyncTransportError(404, { code: 'unknown_join', message: 'There is no such join request.' });
+            const { join, file } = read;
             if (join.status !== 'authorized') throw new SyncTransportError(409, { code: 'join_not_authorized', message: 'The join request isn\'t approved.' });
-            if (join.request.deviceId !== deviceId) throw new SyncTransportError(409, { code: 'join_mismatch', message: 'The join request is another device\'s.' });
+            if (join.request.deviceId !== deviceId) throw new SyncTransportError(403, { code: 'join_mismatch', message: 'The join request is another device\'s.' });
+            if (isExpired(file)) throw joinExpired();
         }
 
         const existing = await this._readDevice(this._devicePath(deviceId), deviceId);
@@ -151,6 +157,8 @@ export class DropboxCircleTransport implements CircleTransport
         switch (join.status)
         {
             case 'authorized':
+                // The approval wrote the file, so its time is the approval's: the fresh 5 minutes to finish.
+                if (isExpired(file)) return { status: 'expired' };
                 return { status: 'authorized', sealedAek: join.sealedAek, passphraseCheck: join.passphraseCheck };
             case 'denied':
                 return { status: 'denied' };
@@ -172,13 +180,13 @@ export class DropboxCircleTransport implements CircleTransport
                 continue;
             }
 
-            const read = await this._readJoin(`rev:${file.rev}`);
+            const read = await passOver(this._readJoin(`rev:${file.rev}`));
             if (read?.join.status === 'pending' && !isExpired(file))
             {
                 pending.push({ challengeId, request: read.join.request, receivedAt: Date.parse(file.serverModified) });
             }
         }
-        return pending;
+        return pending.sort((a, b) => a.receivedAt - b.receivedAt);
     }
 
     public async authorizeJoin(challengeId: string, sealedAek: EncodedSealed, passphraseCheck: EncodedSealed): Promise<void>
@@ -206,22 +214,19 @@ export class DropboxCircleTransport implements CircleTransport
         {
             const deviceId = idOf(file.name, UUID);
             if (deviceId === undefined) continue;
-            const device = await this._readDevice(`rev:${file.rev}`, deviceId);
+            const device = await passOver(this._readDevice(`rev:${file.rev}`, deviceId));
             if (device !== undefined) devices.push({ deviceId, name: device.name, platform: device.platform, registeredAt: device.registeredAt });
         }
         return devices;
     }
 
+    /** Revoking a device that is gone already succeeds: with no server, a revoked device and one never seen look alike. */
     public async revokeDevice(deviceId: string): Promise<void>
     {
         const devices = await this.listDevices();
-        if (!devices.some(device => device.deviceId === deviceId))
+        if (devices.length === 1 && devices[0]?.deviceId === deviceId)
         {
-            throw new SyncTransportError(404, { code: 'unknown_device', message: 'The circle has no such device.' });
-        }
-        if (devices.length === 1)
-        {
-            throw new SyncTransportError(400, { code: 'last_device', message: 'The circle\'s last device can\'t be revoked.' });
+            throw new SyncTransportError(409, { code: 'last_device', message: 'The circle\'s last device can\'t be revoked.' });
         }
         await this._client.delete(this._devicePath(deviceId));
     }
@@ -232,7 +237,7 @@ export class DropboxCircleTransport implements CircleTransport
         const read = await this._readJoin(this._joinPath(challengeId));
         if (read === undefined) throw new SyncTransportError(404, { code: 'unknown_join', message: 'There is no such join request.' });
         if (read.join.status !== 'pending') throw notPending();
-        if (isExpired(read.file)) throw new SyncTransportError(410, { code: 'join_expired', message: 'The join request has expired.' });
+        if (isExpired(read.file)) throw joinExpired();
 
         const mode: UploadMode = { '.tag': 'update', update: read.file.rev };
         try
@@ -319,6 +324,25 @@ export class DropboxCircleTransport implements CircleTransport
 function newChallengeId(): string
 {
     return [...crypto.getRandomValues(new Uint8Array(16))].map(byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function joinExpired(): SyncTransportError
+{
+    return new SyncTransportError(410, { code: 'join_expired', message: 'The join request has expired.' });
+}
+
+/** What a file read gives, or undefined for a file that doesn't parse, so one bad file leaves a listing whole. */
+async function passOver<T>(read: Promise<T | undefined>): Promise<T | undefined>
+{
+    try
+    {
+        return await read;
+    }
+    catch (error)
+    {
+        if (error instanceof SyncProtocolError) return undefined;
+        throw error;
+    }
 }
 
 function notPending(): SyncTransportError

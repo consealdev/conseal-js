@@ -182,7 +182,6 @@ describe('DropboxSyncTransport', () => {
     it('pulls in pages, past pages that hold only folders', async () => {
         const u = await user();
         const phone = device(u);
-        const laptop = device(u);
         const ids = Array.from({ length: 5 }, () => newRecordId());
         for (const id of ids)
         {
@@ -190,10 +189,20 @@ describe('DropboxSyncTransport', () => {
         }
         await phone.sync();
 
-        const report = await laptop.sync();
+        // One entry a page: each record's blob folder comes as a page of its own, with no record in it.
+        const link = transport(u);
+        const pulled: string[] = [];
+        let cursor: string | undefined;
+        for (;;)
+        {
+            const page = await link.pull(NOTES, cursor, 1);
+            expect(page.items.length > 0 || !page.hasMore).toBe(true);
+            pulled.push(...page.items.map(item => item.id));
+            cursor = page.cursor;
+            if (!page.hasMore) break;
+        }
 
-        expect(report.failed).toEqual([]);
-        for (const id of ids) expect((await laptop.get('notes', id))?.title).toBe(id);
+        expect(pulled.sort()).toEqual([...ids].sort());
     });
 
     it('passes over a record file deleted outside the app, and writes it again on the next change', async () => {
@@ -317,6 +326,45 @@ describe('DropboxSyncTransport', () => {
         expect(await waiting).toBe(true);
         await laptop.sync();
         expect(await laptop.get('notes', id)).toEqual({ title: 'groceries' });
+    });
+
+    it('waits out the pause Dropbox asks for before it polls again', async () => {
+        const u = await user();
+        const phone = device(u);
+        const laptopLink = transport(u);
+        await phone.sync();
+        u.dropbox.longpollBackoff = 1;
+
+        const first = laptopLink.waitForChange();
+        await until(() => u.dropbox.calls.includes('files/list_folder/longpoll'));
+        await phone.save('notes', newRecordId(), { title: 'first' });
+        await phone.sync();
+        expect(await first).toBe(true);
+        const answered = Date.now();
+
+        await phone.save('notes', newRecordId(), { title: 'second' });
+        await phone.sync();
+        const polls = u.dropbox.calls.filter(call => call === 'files/list_folder/longpoll').length;
+        expect(await laptopLink.waitForChange()).toBe(true);
+
+        expect(Date.now() - answered).toBeGreaterThanOrEqual(900);
+        expect(u.dropbox.calls.filter(call => call === 'files/list_folder/longpoll')).toHaveLength(polls + 1);
+    });
+
+    it('says something changed when Dropbox resets the cursor past a change, and waits again from a new one', async () => {
+        const u = await user();
+        const laptopLink = transport(u);
+        const waiting = laptopLink.waitForChange();
+        await until(() => u.dropbox.calls.includes('files/list_folder/longpoll'));
+
+        u.dropbox.failNext('files/list_folder/continue', { status: 409, body: { error_summary: 'reset/..', error: { '.tag': 'reset' } } });
+        u.dropbox.write(recordPath(NOTES, newRecordId()), new TextEncoder().encode('{}'));
+
+        expect(await waiting).toBe(true);
+        const again = laptopLink.waitForChange();
+        await until(() => u.dropbox.calls.filter(call => call === 'files/list_folder/longpoll').length === 2);
+        u.dropbox.write(recordPath(NOTES, newRecordId()), new TextEncoder().encode('{}'));
+        expect(await again).toBe(true);
     });
 
     it('stops a wait for changes when its signal aborts', async () => {
