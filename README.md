@@ -6,7 +6,9 @@ one that already holds it, and shares a key between users in channels. It syncs 
 and has the circle's screens as Lit components. The server stores and orders ciphertext it can't open.
 
 The server is [Conseal for ASP.NET Core](https://github.com/consealdev/conseal-dotnet), or any backend built to the same
-[contract](https://github.com/consealdev/conseal/tree/main/spec).
+[contract](https://github.com/consealdev/conseal/tree/main/spec). With no server, the records and the circle are files
+in the app's folder on the user's own Dropbox, which holds what a server would: ciphertext, wrapped keys, and the
+devices' names.
 
 ## Installation
 
@@ -14,12 +16,13 @@ The server is [Conseal for ASP.NET Core](https://github.com/consealdev/conseal-d
 npm install @consealdev/conseal
 ```
 
-The package has three entry points:
+The package has four entry points:
 
 | Import | Holds |
 |---|---|
 | `@consealdev/conseal` | The crypto core: sealing, passphrase key wrapping, ECDH and ECDSA, the recovery phrase, and the circle and channels that share keys |
 | `@consealdev/conseal/sync` | `CircleClient`, which joins a device to the user's circle, and `SyncEngine`, which syncs their records between devices, with the transports and stores they use |
+| `@consealdev/conseal/cloud/dropbox` | The sync and circle transports on the user's own Dropbox, with no server, and the Dropbox sign-in |
 | `@consealdev/conseal/ui` | The circle's screens, as Lit components. Needs `lit` |
 
 It is ESM only. It runs in browsers and in Node.js 20 or newer, anything with `crypto.subtle`. Key storage needs IndexedDB.
@@ -74,6 +77,31 @@ await trustedDevice.approveJoin(join, passphrase, true);         // only once th
 
 await session.check();                                           // poll until the state is 'authorized'
 await session.finish(passphrase);                                // the new device is in the circle and unlocked
+```
+
+## Syncing through the user's Dropbox
+
+The browser signs in to the user's Dropbox, with no app secret, and keeps the tokens on the device. The transports read and
+write the sealed records and the circle's files in the app's folder there:
+
+```ts
+import {
+    DropboxCircleTransport, DropboxSyncTransport, dropboxTokenSource, finishDropboxSignIn, startDropboxSignIn,
+} from '@consealdev/conseal/cloud/dropbox';
+
+const app = { appKey: 'your-app-key', redirectUri: 'https://app.example/dropbox' };
+
+location.assign(await startDropboxSignIn(app));                    // "Connect Dropbox"
+await saveTokens(await finishDropboxSignIn(app, location.href));   // on the page Dropbox sends the user back to
+
+const accessToken = dropboxTokenSource({ appKey: app.appKey, load: loadTokens, save: saveTokens });
+const circle = new CircleClient({ transport: new DropboxCircleTransport({ accessToken, folder: '' }) });
+const sync = new SyncEngine<Notes>({
+    collections,
+    transport: new DropboxSyncTransport({ accessToken, folder: '', collections }),
+    store,
+    keyring: circle,
+});
 ```
 
 ## The circle's screens
