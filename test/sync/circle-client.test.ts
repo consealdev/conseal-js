@@ -1,4 +1,14 @@
-import { digest, generateMnemonic, importAesKey, importPublicKeyFromJwk, seal, sealMessage, toBase64, unseal } from '../../src/core/index.js';
+import {
+    digest,
+    generateAesKey,
+    generateMnemonic,
+    importAesKey,
+    importPublicKeyFromJwk,
+    seal,
+    sealMessage,
+    toBase64,
+    unseal,
+} from '../../src/core/index.js';
 import { describe, expect, it } from 'vitest';
 import { CircleClient, type PendingJoin } from '../../src/sync/circle-client.js';
 import { MemoryCircleStore, type CircleStore } from '../../src/sync/circle-store.js';
@@ -21,6 +31,19 @@ const PASSPHRASE = 'correct horse battery staple';
 function device(server: FakeCircleServer, store: CircleStore = new MemoryCircleStore()): CircleClient
 {
     return new CircleClient({ transport: server.transport(), store });
+}
+
+/** A device whose client holds the unlocked AEK in memory only. */
+function inMemory(server: FakeCircleServer, store: CircleStore = new MemoryCircleStore()): CircleClient
+{
+    return new CircleClient({ transport: server.transport(), store, aekInMemory: true });
+}
+
+/** The AEK's bytes, opened with the passphrase, and given back as a key whose bytes can be read, as an app would. */
+async function sealableAek(client: CircleClient): Promise<CryptoKey>
+{
+    const raw = await crypto.subtle.exportKey('raw', await client.extractableAek(PASSPHRASE));
+    return importAesKey(raw, true);
 }
 
 async function onlyPendingJoin(approver: CircleClient): Promise<PendingJoin>
@@ -241,14 +264,14 @@ describe('CircleClient', () => {
         await session.check();
         await session.finish(PASSPHRASE);
 
-        const onPhone = await phone.deriveKey(PASSPHRASE, 'secrets');
-        const onLaptop = await laptop.deriveKey(PASSPHRASE, 'secrets');
+        const onPhone = await phone.deriveKey('secrets', { passphrase: PASSPHRASE });
+        const onLaptop = await laptop.deriveKey('secrets', { passphrase: PASSPHRASE });
         expect(onPhone.extractable).toBe(false);
         expect(await sameKey(onPhone, onLaptop)).toBe(true);
-        expect(await sameKey(onPhone, await phone.deriveKey(PASSPHRASE, 'secrets'))).toBe(true);
+        expect(await sameKey(onPhone, await phone.deriveKey('secrets', { passphrase: PASSPHRASE }))).toBe(true);
 
         // Another purpose is another key, and the AEK is not the derived key.
-        expect(await sameKey(onPhone, await phone.deriveKey(PASSPHRASE, 'notes'))).toBe(false);
+        expect(await sameKey(onPhone, await phone.deriveKey('notes', { passphrase: PASSPHRASE }))).toBe(false);
         expect(await sameKey(onPhone, await phone.aek())).toBe(false);
     });
 
@@ -257,11 +280,11 @@ describe('CircleClient', () => {
         const phone = device(server);
         await phone.setup(PASSPHRASE);
 
-        await expect(phone.deriveKey('not the passphrase', 'secrets')).rejects.toBeInstanceOf(WrongPassphraseError);
-        await expect(phone.deriveKey(PASSPHRASE, '')).rejects.toBeInstanceOf(TypeError);
+        await expect(phone.deriveKey('secrets', { passphrase: 'not the passphrase' })).rejects.toBeInstanceOf(WrongPassphraseError);
+        await expect(phone.deriveKey('', { passphrase: PASSPHRASE })).rejects.toBeInstanceOf(TypeError);
 
         await phone.lock();
-        const key = await phone.deriveKey(PASSPHRASE, 'secrets');
+        const key = await phone.deriveKey('secrets', { passphrase: PASSPHRASE });
         expect(key.algorithm.name).toBe('AES-GCM');
         expect(await phone.status()).toBe('locked');
     });
@@ -271,14 +294,14 @@ describe('CircleClient', () => {
         const phone = device(server);
         await phone.setup(PASSPHRASE);
 
-        const extractable = await phone.deriveKey(PASSPHRASE, 'secrets', true);
+        const extractable = await phone.deriveKey('secrets', { passphrase: PASSPHRASE, extractable: true });
         expect(extractable.extractable).toBe(true);
         const copy = await importAesKey(new Uint8Array(await crypto.subtle.exportKey('raw', extractable)));
-        expect(await sameKey(copy, await phone.deriveKey(PASSPHRASE, 'secrets'))).toBe(true);
+        expect(await sameKey(copy, await phone.deriveKey('secrets', { passphrase: PASSPHRASE }))).toBe(true);
     });
 
     it('sends a device with no keys to join or recover when it is asked for a derived key', async () => {
-        await expect(device(new FakeCircleServer()).deriveKey(PASSPHRASE, 'secrets')).rejects.toBeInstanceOf(DeviceNotRegisteredError);
+        await expect(device(new FakeCircleServer()).deriveKey('secrets', { passphrase: PASSPHRASE })).rejects.toBeInstanceOf(DeviceNotRegisteredError);
     });
 
     it('fetches its wrapped AEK from the server when it lost the local copy', async () => {
@@ -324,6 +347,175 @@ describe('CircleClient', () => {
         await expect(tablet.recover(generateMnemonic(), 'a new passphrase')).rejects.toBeInstanceOf(CommitmentMismatchError);
         expect(server.devices.size).toBe(1);
         expect(await tablet.status()).toBe('unregistered');
+    });
+
+    it('gives the AEK as a key whose bytes can be read, for the passphrase only, and leaves the device as it was', async () => {
+        const server = new FakeCircleServer();
+        const phone = device(server);
+        await phone.setup(PASSPHRASE);
+        await phone.lock();
+
+        const aek = await phone.extractableAek(PASSPHRASE);
+        expect(aek.extractable).toBe(true);
+        expect(await phone.status()).toBe('locked');
+        await phone.unlock(PASSPHRASE);
+        expect(await sameKey(aek, await phone.aek())).toBe(true);
+        await expect(phone.extractableAek('not the passphrase')).rejects.toBeInstanceOf(WrongPassphraseError);
+    });
+
+    it('unlocks with an AEK the app held, with no passphrase', async () => {
+        const server = new FakeCircleServer();
+        const phone = device(server);
+        await phone.setup(PASSPHRASE);
+        const held = await sealableAek(phone);
+        await phone.lock();
+
+        await phone.unlockWithAek(held);
+        expect(await phone.status()).toBe('unlocked');
+        expect((await phone.aek()).extractable).toBe(false);
+        expect(await sameKey(held, await phone.aek())).toBe(true);
+    });
+
+    it('refuses an AEK that isn\'t the circle\'s, by the commitment, and stays locked', async () => {
+        const server = new FakeCircleServer();
+        const phone = device(server);
+        await phone.setup(PASSPHRASE);
+        await phone.lock();
+
+        await expect(phone.unlockWithAek(await generateAesKey(true))).rejects.toBeInstanceOf(CommitmentMismatchError);
+        expect(await phone.status()).toBe('locked');
+    });
+
+    it('refuses an AEK whose bytes can\'t be read, which can\'t be checked against the commitment', async () => {
+        const server = new FakeCircleServer();
+        const phone = device(server);
+        await phone.setup(PASSPHRASE);
+
+        await expect(phone.unlockWithAek(await phone.aek())).rejects.toBeInstanceOf(TypeError);
+    });
+
+    it('sends a device with no keys to join or recover when it is given an AEK', async () => {
+        const server = new FakeCircleServer();
+        const phone = device(server);
+        await phone.setup(PASSPHRASE);
+
+        await expect(device(server).unlockWithAek(await sealableAek(phone))).rejects.toBeInstanceOf(DeviceNotRegisteredError);
+    });
+
+    it('needs the passphrase to derive a key when it keeps the AEK in its store', async () => {
+        const server = new FakeCircleServer();
+        const phone = device(server);
+        await phone.setup(PASSPHRASE);
+
+        await expect(phone.deriveKey('secrets')).rejects.toBeInstanceOf(TypeError);
+    });
+});
+
+describe('A client that holds the AEK in memory', () => {
+    it('never puts the AEK in its store, after a setup, an unlock or an unlock from a held AEK', async () => {
+        const server = new FakeCircleServer();
+        const store = new MemoryCircleStore();
+        const phone = inMemory(server, store);
+        await phone.setup(PASSPHRASE);
+        expect(await store.get('aek')).toBeUndefined();
+
+        await phone.lock();
+        await phone.unlock(PASSPHRASE);
+        expect(await store.get('aek')).toBeUndefined();
+
+        const held = await sealableAek(phone);
+        await phone.lock();
+        await phone.unlockWithAek(held);
+        expect(await store.get('aek')).toBeUndefined();
+        expect(await phone.status()).toBe('unlocked');
+        expect(await store.get('secretKey')).toBeInstanceOf(Uint8Array);
+        expect(await store.get('wrappedAek')).toBeDefined();
+    });
+
+    it('starts locked as a new client on the same store, as after a reload, and unlocks with the passphrase', async () => {
+        const server = new FakeCircleServer();
+        const store = new MemoryCircleStore();
+        const before = inMemory(server, store);
+        await before.setup(PASSPHRASE);
+
+        const after = inMemory(server, store);
+        expect(await after.status()).toBe('locked');
+        await expect(after.aek()).rejects.toBeInstanceOf(LockedError);
+
+        await after.unlock(PASSPHRASE);
+        expect(await after.status()).toBe('unlocked');
+        expect(await sameKey(await before.aek(), await after.aek())).toBe(true);
+    });
+
+    it('lets go of the AEK and of what derives keys on lock', async () => {
+        const server = new FakeCircleServer();
+        const phone = inMemory(server);
+        await phone.setup(PASSPHRASE);
+
+        await phone.lock();
+        expect(await phone.status()).toBe('locked');
+        await expect(phone.aek()).rejects.toBeInstanceOf(LockedError);
+        await expect(phone.deriveKey('secrets')).rejects.toBeInstanceOf(LockedError);
+    });
+
+    it('derives from memory the key the passphrase gives, after every way in', async () => {
+        const server = new FakeCircleServer();
+        const phone = inMemory(server);
+        const { mnemonic } = await phone.setup(PASSPHRASE);
+        const fromPassphrase = await phone.deriveKey('secrets', { passphrase: PASSPHRASE });
+        const fromMemory = async (client: CircleClient) => sameKey(fromPassphrase, await client.deriveKey('secrets'));
+
+        expect(await fromMemory(phone)).toBe(true);
+
+        await phone.lock();
+        await phone.unlock(PASSPHRASE);
+        expect(await fromMemory(phone)).toBe(true);
+
+        const held = await sealableAek(phone);
+        await phone.lock();
+        await phone.unlockWithAek(held);
+        expect(await fromMemory(phone)).toBe(true);
+
+        const laptop = inMemory(server);
+        const session = await laptop.startJoin();
+        await phone.approveJoin(await onlyPendingJoin(phone), PASSPHRASE, true);
+        await session.check();
+        await session.finish(PASSPHRASE);
+        expect(await fromMemory(laptop)).toBe(true);
+
+        const tablet = inMemory(server);
+        await tablet.recover(mnemonic, 'a new passphrase for the tablet');
+        expect(await fromMemory(tablet)).toBe(true);
+    });
+
+    it('derives a key from memory that can\'t be read, and another purpose gives another key', async () => {
+        const server = new FakeCircleServer();
+        const phone = inMemory(server);
+        await phone.setup(PASSPHRASE);
+
+        const key = await phone.deriveKey('secrets');
+        expect(key.extractable).toBe(false);
+        expect(await sameKey(key, await phone.deriveKey('notes'))).toBe(false);
+        expect(await sameKey(key, await phone.aek())).toBe(false);
+    });
+
+    it('gives a key whose bytes can be read only with the passphrase', async () => {
+        const server = new FakeCircleServer();
+        const phone = inMemory(server);
+        await phone.setup(PASSPHRASE);
+
+        await expect(phone.deriveKey('secrets', { extractable: true })).rejects.toBeInstanceOf(TypeError);
+        const readable = await phone.deriveKey('secrets', { passphrase: PASSPHRASE, extractable: true });
+        expect(readable.extractable).toBe(true);
+        expect(await sameKey(readable, await phone.deriveKey('secrets'))).toBe(true);
+    });
+
+    it('holds the AEK as a key whose bytes can\'t be read', async () => {
+        const server = new FakeCircleServer();
+        const phone = inMemory(server);
+        await phone.setup(PASSPHRASE);
+
+        expect((await phone.aek()).extractable).toBe(false);
     });
 });
 
