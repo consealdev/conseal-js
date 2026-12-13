@@ -21,8 +21,12 @@ type Mode = 'checking' | 'passphrase' | 'recovery' | 'choice';
  * another device, which the app shows with `<conseal-join>`, or recovering from the recovery phrase, here. A
  * recovery removes the circle's other devices, since they may be lost.
  *
+ * An app that asks for the passphrase on a screen of its own, such as one that also offers a passkey, shows this element
+ * with `recovery` for its "Forgot your passphrase?": it opens on the recovery form.
+ *
  * @fires unlock-done - this device is unlocked; `detail` is an `UnlockDoneDetail`
  * @fires needs-join - the user chose to add this device from another one: show `<conseal-join>`
+ * @fires needs-passphrase - with `recovery`, the user went back from the recovery form: show the app's passphrase screen
  */
 @customElement('conseal-unlock')
 export class ConsealUnlock extends CircleElement
@@ -32,6 +36,12 @@ export class ConsealUnlock extends CircleElement
 
     /** What this device calls itself in the device list, after a recovery. */
     @property({ attribute: false }) deviceMeta: DeviceMeta = {};
+
+    /**
+     * Opens on the recovery form, for a device in the circle: going back from it fires `needs-passphrase`. A device the
+     * circle doesn't know is still offered the two ways in.
+     */
+    @property({ type: Boolean }) recovery = false;
 
     @state() private _mode: Mode = 'checking';
     @state() private _passphrase = '';
@@ -47,13 +57,13 @@ export class ConsealUnlock extends CircleElement
         {
             // A device with no keys, or one the server no longer knows, has to join or recover.
             const registered = await circle.status() !== 'unregistered' && await circle.isRegistered();
-            this._mode = registered ? 'passphrase' : 'choice';
+            this._mode = !registered ? 'choice' : this.recovery ? 'recovery' : 'passphrase';
         }
         catch (error)
         {
-            // Offline, or the server failed: let the user try the passphrase, which reports the problem.
+            // Offline, or the server failed: let the user try the passphrase, or the phrase, which reports the problem.
             if (!(error instanceof SyncTransportError) && !(error instanceof TypeError)) throw error;
-            this._mode = 'passphrase';
+            this._mode = this.recovery ? 'recovery' : 'passphrase';
         }
     }
 
@@ -219,6 +229,11 @@ export class ConsealUnlock extends CircleElement
     private _onBackToPassphrase(): void
     {
         this._error = '';
+        if (this.recovery)
+        {
+            this.fire('needs-passphrase');
+            return;
+        }
         this._mode = 'passphrase';
     }
 

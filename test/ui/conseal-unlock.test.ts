@@ -17,9 +17,9 @@ function device(server: FakeCircleServer): CircleClient
 }
 
 /** The unlock screen for a device, once it has asked the server where the device stands. */
-async function unlock(circle: CircleClient): Promise<ConsealUnlock>
+async function unlock(circle: CircleClient, recovery = false): Promise<ConsealUnlock>
 {
-    const element = await fixture<ConsealUnlock>(html`<conseal-unlock app-name="Pinner" .circle=${circle}></conseal-unlock>`);
+    const element = await fixture<ConsealUnlock>(html`<conseal-unlock app-name="Pinner" ?recovery=${recovery} .circle=${circle}></conseal-unlock>`);
     await waitUntil(() => !textOf(element).includes('Checking this device'), 'The unlock screen kept checking the device.');
     return element;
 }
@@ -109,6 +109,40 @@ describe('<conseal-unlock>', () => {
 
         await recover(element, generateMnemonic());
         await waitUntil(() => textOf(element).includes('doesn\'t belong to your account'), 'No commitment mismatch message.');
+    });
+
+    it('opens on the recovery form when the app asks, and recovers from there', async () => {
+        const server = new FakeCircleServer();
+        const laptop = device(server);
+        const { mnemonic } = await laptop.setup(PASSPHRASE);
+        await laptop.lock();
+        const element = await unlock(laptop, true);
+
+        expect(textOf(element)).to.include('Recover your account');
+        const done = oneEvent(element, 'unlock-done');
+        await recover(element, mnemonic);
+
+        expect(((await done) as CustomEvent<UnlockDoneDetail>).detail).to.deep.include({ recovered: true });
+        expect(await laptop.status()).to.equal('unlocked');
+    });
+
+    it('asks the app for its passphrase screen when the user goes back from the recovery form it opened on', async () => {
+        const laptop = device(new FakeCircleServer());
+        await laptop.setup(PASSPHRASE);
+        await laptop.lock();
+        const element = await unlock(laptop, true);
+
+        const needsPassphrase = oneEvent(element, 'needs-passphrase');
+        await press(element, 'Back to the passphrase');
+        await needsPassphrase;
+        expect(textOf(element)).to.include('Recover your account');
+    });
+
+    it('still offers a device with no keys the two ways in when the app asks for the recovery form', async () => {
+        const server = new FakeCircleServer();
+        await device(server).setup(PASSPHRASE);
+
+        expect(textOf(await unlock(device(server), true))).to.include('This device isn\'t in your circle');
     });
 
     it('refuses words that aren\'t a recovery phrase', async () => {
