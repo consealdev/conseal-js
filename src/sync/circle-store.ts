@@ -7,7 +7,8 @@
  * - `secretKey`: its Secret Key, as raw bytes
  * - `wrappedAek`: its wrapped AEK, encoded (see `EncodedWrappedAek`)
  * - `aekCommitment`: the circle's AEK commitment, base64, as this device took it with the AEK. Its join codes cover it
- * - `aek`: the unlocked AEK, a non-extractable `CryptoKey`, while the device is unlocked
+ * - `aek`: the unlocked AEK, a non-extractable `CryptoKey`, while the device is unlocked. A client with `aekInMemory`
+ *   never puts it here
  */
 export type CircleStoreKey = 'deviceId' | 'secretKey' | 'wrappedAek' | 'aekCommitment' | 'aek';
 

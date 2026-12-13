@@ -4,6 +4,7 @@ export { CircleClient } from './circle-client.js';
 export type {
     CircleClientOptions,
     CircleDevice,
+    DeriveKeyOptions,
     DeviceStatus,
     PendingJoin,
     RecoverOptions,
