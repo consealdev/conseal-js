@@ -67,6 +67,36 @@ describe('the sync entry point', () => {
         expect(engine.length).toBeGreaterThan(10);
         expect(leaks).toEqual([]);
     });
+
+    it('imports nothing from the cloud providers, so an app that imports only /sync loads none of their code', () => {
+        const engine = sources('sync');
+
+        const leaks = engine.flatMap(file => importsOf(file)
+            .filter(specifier => specifier.includes('/cloud/'))
+            .map(specifier => `${relative(SRC, file)}: ${specifier}`));
+
+        expect(leaks).toEqual([]);
+    });
+});
+
+describe('the Dropbox entry point', () => {
+    it('loads in Node, with no DOM', async () => {
+        expect(typeof document).toBe('undefined');
+
+        const dropbox = await import('../../src/cloud/dropbox/index.js');
+
+        expect(dropbox.DropboxSyncTransport).toBeTypeOf('function');
+        expect(dropbox.DropboxCircleTransport).toBeTypeOf('function');
+        expect(dropbox.startDropboxSignIn).toBeTypeOf('function');
+    });
+
+    it('imports only its own modules, the core and the sync modules', () => {
+        const cloud = sources('cloud/dropbox');
+        const allowed = [/^\.\/[a-z-]+\.js$/, /^\.\.\/\.\.\/core\/index\.js$/, /^\.\.\/\.\.\/sync\/[a-z-]+\.js$/];
+
+        expect(cloud.length).toBeGreaterThanOrEqual(4);
+        expect(outside(cloud, allowed)).toEqual([]);
+    });
 });
 
 describe('the components', () => {

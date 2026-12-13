@@ -20,6 +20,10 @@
             "types": "./dist/sync/index.d.ts",
             "import": "./dist/sync/index.js"
         },
+        "./cloud/dropbox": {
+            "types": "./dist/cloud/dropbox/index.d.ts",
+            "import": "./dist/cloud/dropbox/index.js"
+        },
         "./ui": {
             "types": "./dist/ui/index.d.ts",
             "import": "./dist/ui/index.js"

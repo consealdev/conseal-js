@@ -11,7 +11,7 @@ export default defineConfig({
                 test: {
                     name: 'node',
                     environment: 'node',
-                    include: ['test/core/**/*.test.ts', 'test/sync/**/*.test.ts'],
+                    include: ['test/core/**/*.test.ts', 'test/sync/**/*.test.ts', 'test/cloud/**/*.test.ts'],
                     setupFiles: ['./test/support/setup.ts'],
                 },
             },
