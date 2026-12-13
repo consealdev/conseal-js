@@ -41,7 +41,7 @@ export interface CircleClientOptions
     /**
      * Holds the unlocked AEK in memory only, never in the store, which keeps the Secret Key and the wrapped AEK as
      * always. Each new client starts locked, as on a reload, and stays unlocked until `lock`, so the app decides how
-     * long an unlock lasts. While it is unlocked, `deriveKey` needs no passphrase.
+     * long an unlock lasts. While it is unlocked, `deriveKey` needs no passphrase for a key whose bytes can't be read.
      */
     aekInMemory?: boolean | undefined;
 }
@@ -53,7 +53,7 @@ export interface DeriveKeyOptions
      * client with `aekInMemory` can derive from.
      */
     passphrase?: string | undefined;
-    /** Lets the key's bytes be read, to seal them under another key. Off by default. */
+    /** Lets the key's bytes be read, to seal them under another key. Needs `passphrase`. Off by default. */
     extractable?: boolean | undefined;
 }
 
@@ -183,7 +183,8 @@ export class CircleClient
      * Unlocks this device with an AEK the app held, such as one it sealed under a passkey's PRF output
      * (`extractableAek`) and opened again: no passphrase is asked. The key must be extractable, since it is checked
      * against the commitment this device took with the circle's AEK. Throws `CommitmentMismatchError` when it is another
-     * key, and `DeviceNotRegisteredError` when the device has to join or recover instead.
+     * key, `DeviceNotRegisteredError` when the device has to join or recover instead, and `TypeError` when the key isn't
+     * extractable.
      */
     public async unlockWithAek(aek: CryptoKey): Promise<void>
     {
@@ -226,16 +227,21 @@ export class CircleClient
      * comes from the AEK the client holds unlocked, which only a client with `aekInMemory` can derive from: it keeps the
      * material for it beside the AEK, as non-extractable, and lets go of both on `lock`. The two ways give the same key.
      *
-     * The key is non-extractable unless `extractable` is true. Ask for an extractable one only to seal its bytes under
-     * another key, and use a non-extractable copy of it (`importAesKey`).
+     * The key is non-extractable unless `extractable` is true, which needs the passphrase: without it, a script running
+     * in the page could read the bytes of a key that still works after `lock`. Ask for an extractable one only to seal its
+     * bytes under another key, and use a non-extractable copy of it (`importAesKey`).
      *
      * Throws `WrongPassphraseError` when the passphrase doesn't open the key, `DeviceNotRegisteredError` when the device
      * has to join or recover instead, `LockedError` when there is no passphrase and the device is locked, and `TypeError`
-     * when there is no passphrase and the client keeps the AEK in its store.
+     * when there is no passphrase and either `extractable` is true or the client keeps the AEK in its store.
      */
     public async deriveKey(purpose: string, options: DeriveKeyOptions = {}): Promise<CryptoKey>
     {
         if (purpose === '') throw new TypeError('deriveKey: a purpose is required, so keys for different uses stay apart.');
+        if (options.extractable === true && options.passphrase === undefined)
+        {
+            throw new TypeError('deriveKey: an extractable key needs the passphrase, so its bytes never come out without it.');
+        }
         const material = options.passphrase === undefined
             ? this._heldMaterial()
             : await derivationMaterial(await this.extractableAek(options.passphrase));

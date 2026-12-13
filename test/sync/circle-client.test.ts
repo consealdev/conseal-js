@@ -488,16 +488,26 @@ describe('A client that holds the AEK in memory', () => {
         expect(await fromMemory(tablet)).toBe(true);
     });
 
-    it('derives a key from memory that can\'t be read unless asked, and another purpose gives another key', async () => {
+    it('derives a key from memory that can\'t be read, and another purpose gives another key', async () => {
         const server = new FakeCircleServer();
         const phone = inMemory(server);
         await phone.setup(PASSPHRASE);
 
         const key = await phone.deriveKey('secrets');
         expect(key.extractable).toBe(false);
-        expect((await phone.deriveKey('secrets', { extractable: true })).extractable).toBe(true);
         expect(await sameKey(key, await phone.deriveKey('notes'))).toBe(false);
         expect(await sameKey(key, await phone.aek())).toBe(false);
+    });
+
+    it('gives a key whose bytes can be read only with the passphrase', async () => {
+        const server = new FakeCircleServer();
+        const phone = inMemory(server);
+        await phone.setup(PASSPHRASE);
+
+        await expect(phone.deriveKey('secrets', { extractable: true })).rejects.toBeInstanceOf(TypeError);
+        const readable = await phone.deriveKey('secrets', { passphrase: PASSPHRASE, extractable: true });
+        expect(readable.extractable).toBe(true);
+        expect(await sameKey(readable, await phone.deriveKey('secrets'))).toBe(true);
     });
 
     it('holds the AEK as a key whose bytes can\'t be read', async () => {
