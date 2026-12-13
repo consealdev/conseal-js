@@ -50,6 +50,8 @@ export class ConsealUnlock extends CircleElement
     @state() private _confirmation = '';
     @state() private _error = '';
     @state() private _busy = false;
+    /** Whether the recovery form was reached from the choice, which going back from it shows again. */
+    @state() private _fromChoice = false;
 
     protected override async start(circle: CircleClient): Promise<void>
     {
@@ -170,7 +172,7 @@ export class ConsealUnlock extends CircleElement
                     >
                         ${this._busy ? 'Recovering…' : 'Recover'}
                     </button>
-                    <button class="link" @click=${this._onBackToPassphrase}>Back to the passphrase</button>
+                    <button class="link" @click=${this._onBack}>${this._fromChoice ? 'Back' : 'Back to the passphrase'}</button>
                 </div>
             </div>
         `;
@@ -223,12 +225,19 @@ export class ConsealUnlock extends CircleElement
     private _onChooseRecovery(): void
     {
         this._error = '';
+        this._fromChoice = this._mode === 'choice';
         this._mode = 'recovery';
     }
 
-    private _onBackToPassphrase(): void
+    /** Back from the recovery form: to the choice it came from, or to the passphrase, the app's own with `recovery`. */
+    private _onBack(): void
     {
         this._error = '';
+        if (this._fromChoice)
+        {
+            this._mode = 'choice';
+            return;
+        }
         if (this.recovery)
         {
             this.fire('needs-passphrase');

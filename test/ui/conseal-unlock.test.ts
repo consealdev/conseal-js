@@ -145,6 +145,19 @@ describe('<conseal-unlock>', () => {
         expect(textOf(await unlock(device(server), true))).to.include('This device isn\'t in your circle');
     });
 
+    it('goes back to the two ways in from a recovery form reached through them', async () => {
+        const server = new FakeCircleServer();
+        await device(server).setup(PASSPHRASE);
+
+        for (const recovery of [false, true])
+        {
+            const element = await unlock(device(server), recovery);
+            await press(element, 'I\'ve lost all my devices: use my recovery phrase');
+            await press(element, 'Back');
+            await waitUntil(() => textOf(element).includes('This device isn\'t in your circle'), 'Back didn\'t show the two ways in again.');
+        }
+    });
+
     it('refuses words that aren\'t a recovery phrase', async () => {
         const server = new FakeCircleServer();
         await device(server).setup(PASSPHRASE);
