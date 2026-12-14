@@ -522,7 +522,7 @@ export class SyncEngine<Values extends Record<string, object>>
         }
         else
         {
-            // On the server, or still on its way here: the push above sent what it could.
+            // On the server, on its way there, or refused for what it holds: the push above sent what it could.
             if (listed > 0 || !isLostKeyring(held)) return;
             // The keyring its version names, or the one that refused it, is no longer on the server.
             await this._write(KEYRING, KEYRING_RECORD_ID, current => (
@@ -932,9 +932,9 @@ function isSettled(record: LocalRecord | undefined): record is LocalRecord & { v
  * A keyring this device holds that goes up again once the server has no keyring: one the server took, or one refused
  * because the server's didn't open under the AEK.
  */
-function isLostKeyring(record: LocalRecord | undefined): record is LocalRecord
+function isLostKeyring(record: LocalRecord | undefined): record is LocalRecord & { value: object }
 {
-    return isSettled(record) || record?.rejected === 'unreadable_conflict';
+    return isSettled(record) || (record?.value !== undefined && record.rejected === 'unreadable_conflict');
 }
 
 function isInvalidCursor(error: unknown): boolean
