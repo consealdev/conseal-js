@@ -41,7 +41,7 @@ export class ConsealApproveJoin extends CircleElement
         this._error = '';
         try
         {
-            this._joins = await circle.pendingJoins();
+            this._show(await circle.pendingJoins());
         }
         catch (error)
         {
@@ -222,14 +222,23 @@ export class ConsealApproveJoin extends CircleElement
     /** Shows a failure. A device out of the circle shows no requests: they are no longer its to answer. */
     private _fail(error: unknown, fallback: string): void
     {
-        if (isDeviceOutOfCircle(error)) this._joins = [];
+        if (isDeviceOutOfCircle(error)) this._show([]);
         this._error = errorText(error, fallback);
     }
 
-    /** Moves on to the next request, with nothing carried over from this one. */
+    /** Moves on to the next request. */
     private _dropFirst(): void
     {
-        this._joins = this._joins.slice(1);
+        this._show(this._joins.slice(1));
+    }
+
+    /**
+     * Shows these requests, with nothing carried over from the one shown before: a box ticked for one request never
+     * approves another.
+     */
+    private _show(joins: PendingJoin[]): void
+    {
+        this._joins = joins;
         this._codeConfirmed = false;
         this._passphrase = '';
     }
