@@ -11,19 +11,35 @@ export const SLOWEST_BYTES_PER_SECOND = 10_000;
 /** The statuses whose answer has no body, which a `Response` can't be made with. */
 const NULL_BODY_STATUSES = new Set([101, 103, 204, 205, 304]);
 
+/** What a call's time limit counts beyond Dropbox's minute to answer, and the caller's own way to stop it. */
+export interface TimeLimitOptions
+{
+    /** The bytes the request sends, an upload's body: each 10 kB adds a second. */
+    sentBytes?: number | undefined;
+    /** How long Dropbox may hold the request open before it answers, as it holds a long poll. */
+    heldMs?: number | undefined;
+    /** Cancels the request when it aborts, and the call throws its reason. */
+    signal?: AbortSignal | undefined;
+}
+
 /**
  * Sends a request and reads its whole answer within a time limit: `ANSWER_TIME_LIMIT_MS`, plus a second for each 10 kB
- * it sends (`sentBytes`) and each 10 kB of the file a download says it carries. Past the limit the request is
- * cancelled, and the call throws a `TimeoutError` `DOMException` that names `endpoint` and the limit, so it never
- * waits on a connection that died. A fetch has no time limit of its own.
+ * it sends and each 10 kB of the file a download says it carries, plus what Dropbox may hold it open (`heldMs`). Past
+ * the limit the request is cancelled, and the call throws a `TimeoutError` `DOMException` that names `endpoint` and
+ * the limit, so it never waits on a connection that died. A fetch has no time limit of its own.
  *
  * The answer comes back read, so its body can be taken as text, JSON or bytes without a wait.
  */
-export async function fetchWithin(fetch: FetchFunction, url: string, init: RequestInit, endpoint: string, sentBytes = 0): Promise<Response>
+export async function fetchWithin(fetch: FetchFunction, url: string, init: RequestInit, endpoint: string, options: TimeLimitOptions = {}): Promise<Response>
 {
+    const { signal } = options;
+    signal?.throwIfAborted();
+
     const controller = new AbortController();
+    const stop = () => controller.abort(signal?.reason);
+    signal?.addEventListener('abort', stop, { once: true });
     const started = Date.now();
-    let limitMs = ANSWER_TIME_LIMIT_MS + transferMs(sentBytes);
+    let limitMs = ANSWER_TIME_LIMIT_MS + (options.heldMs ?? 0) + transferMs(options.sentBytes ?? 0);
     let timedOut: DOMException | undefined;
     const expire = () => {
         timedOut = new DOMException(`Dropbox didn't answer ${endpoint} within its time limit of ${Math.ceil(limitMs / 1000)} seconds.`, 'TimeoutError');
@@ -50,11 +66,14 @@ export async function fetchWithin(fetch: FetchFunction, url: string, init: Reque
     catch (error)
     {
         // A browser may reject with an `AbortError` of its own rather than the reason the request was cancelled with.
-        throw timedOut ?? error;
+        if (timedOut) throw timedOut;
+        if (signal?.aborted) throw signal.reason;
+        throw error;
     }
     finally
     {
         clearTimeout(timer);
+        signal?.removeEventListener('abort', stop);
     }
 }
 

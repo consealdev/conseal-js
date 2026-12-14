@@ -5,6 +5,7 @@ import { dropboxTokenSource, type DropboxTokens } from '../../../src/cloud/dropb
 import type { BlobRef } from '../../../src/sync/blob-envelope.js';
 import { defineCollections, newRecordId } from '../../../src/sync/collections.js';
 import { SyncConfigError, SyncTransportError } from '../../../src/sync/errors.js';
+import type { FetchFunction } from '../../../src/sync/fetch-client.js';
 import { KEYRING_COLLECTION, KEYRING_RECORD_ID } from '../../../src/sync/identity.js';
 import type { MergePolicyFactory } from '../../../src/sync/merge-policy.js';
 import { MemoryRecordStore } from '../../../src/sync/record-store.js';
@@ -335,6 +336,48 @@ describe('DropboxSyncTransport', () => {
         expect(report.failed.map(failure => failure.collection)).toEqual([KEYRING_COLLECTION, 'notes', 'lists']);
         expect(report.failed.every(failure => failure.error instanceof DOMException && failure.error.name === 'TimeoutError')).toBe(true);
         expect(silent.urls).toEqual(['https://api.dropboxapi.com/2/files/list_folder']);
+    });
+
+    it('gives an upload a second more for each 10 kB it sends before it gives up on Dropbox', async () => {
+        const silent = silentFetch();
+        const link = transport(await user(), { fetch: silent.fetch });
+        vi.useFakeTimers();
+
+        let settled = false;
+        const uploading = link.putBlob(NOTES, newRecordId(), newRecordId(), new Uint8Array(100_000)).catch((error: unknown) => error).finally(() => {
+            settled = true;
+        });
+        await silent.sent;
+        await vi.advanceTimersByTimeAsync(69_999);
+        expect(settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+
+        expect(await uploading).toMatchObject({
+            name: 'TimeoutError',
+            message: 'Dropbox didn\'t answer files/upload within its time limit of 70 seconds.',
+        });
+    });
+
+    it('gives up on a wait for changes Dropbox never answers once its 90 seconds, Dropbox\'s 90 more and a minute pass', async () => {
+        const u = await user();
+        const silent = silentFetch();
+        const fetch: FetchFunction = (url, init) => (url.endsWith('/longpoll') ? silent.fetch(url, init) : u.dropbox.fetch(url, init));
+        const link = transport(u, { fetch });
+        vi.useFakeTimers();
+
+        let settled = false;
+        const waiting = link.waitForChange().catch((error: unknown) => error).finally(() => {
+            settled = true;
+        });
+        await silent.sent;
+        await vi.advanceTimersByTimeAsync(239_999);
+        expect(settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+
+        expect(await waiting).toMatchObject({
+            name: 'TimeoutError',
+            message: 'Dropbox didn\'t answer files/list_folder/longpoll within its time limit of 240 seconds.',
+        });
     });
 
     it('waits out a rate limit and sends the write again', async () => {

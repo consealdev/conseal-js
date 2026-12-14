@@ -192,7 +192,8 @@ export async function refreshDropboxTokens(appKey: string, tokens: DropboxTokens
  * made at once share one refresh.
  *
  * The source throws `SyncTransportError` with status 401 when `load` finds no tokens, code `signed_out`, or Dropbox no
- * longer accepts the refresh token, code `invalid_grant`.
+ * longer accepts the refresh token, code `invalid_grant`. A refresh Dropbox doesn't answer within a minute throws a
+ * `DOMException` named `TimeoutError`, to every call that waits on it.
  */
 export function dropboxTokenSource(options: DropboxTokenSourceOptions): DropboxTokenSource
 {

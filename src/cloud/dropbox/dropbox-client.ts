@@ -13,6 +13,9 @@ const NOTIFY_BASE = 'https://notify.dropboxapi.com/2/';
 const MAX_RATE_LIMIT_RETRIES = 3;
 const DEFAULT_RETRY_AFTER_SECONDS = 1;
 
+/** The random delay Dropbox adds to a long poll's timeout, at most, so the devices that poll don't all come back at once. */
+const LONGPOLL_JITTER_SECONDS = 90;
+
 /**
  * Returns an access token for the user's Dropbox. Given the token Dropbox has just refused as expired, it returns a
  * new one rather than that one again. `dropboxTokenSource` makes one over the tokens the sign-in returned.
@@ -72,7 +75,7 @@ interface ApiError
  * Every answer that isn't a success comes out as `SyncTransportError` with Dropbox's status: a `409` with Dropbox's
  * `error_summary` as its `code`, any other with the error's tag. A token Dropbox refuses as expired is asked for again
  * once, and a rate limit is waited out a few times. A network failure comes through as `fetch` threw it, and a call
- * that runs out of time, the long poll aside, as a `TimeoutError` (`fetchWithin`).
+ * that runs out of time as a `TimeoutError` (`fetchWithin`).
  */
 export class DropboxClient
 {
@@ -110,7 +113,7 @@ export class DropboxClient
                 'Dropbox-API-Arg': asciiJson(args),
             },
             body: toArrayBuffer(bytes),
-        }, 'files/upload', bytes.byteLength));
+        }, 'files/upload', { sentBytes: bytes.byteLength }));
         return fileOf(parseJson('files/upload', await response.text()), 'files/upload');
     }
 
@@ -179,16 +182,16 @@ export class DropboxClient
 
     /**
      * Waits up to `timeoutSeconds` for a change under a listing's cursor, and returns as soon as there is one. Needs no
-     * token: the cursor is the authority.
+     * token: the cursor is the authority. Dropbox may hold it up to 90 seconds past `timeoutSeconds`, and the call
+     * allows that and the minute every call has to be answered, then throws a `TimeoutError`.
      */
     public async longpoll(cursor: string, timeoutSeconds: number, signal: AbortSignal | undefined): Promise<LongpollResult>
     {
-        const response = await this._fetch(`${NOTIFY_BASE}files/list_folder/longpoll`, {
+        const response = await fetchWithin(this._fetch, `${NOTIFY_BASE}files/list_folder/longpoll`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ cursor, timeout: timeoutSeconds }),
-            signal: signal ?? null,
-        });
+        }, 'files/list_folder/longpoll', { heldMs: (timeoutSeconds + LONGPOLL_JITTER_SECONDS) * 1000, signal });
         if (!response.ok) throw transportError(response.status, await readApiError(response));
 
         const body = parseJson('files/list_folder/longpoll', await response.text());

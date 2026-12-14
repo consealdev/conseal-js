@@ -74,7 +74,7 @@ describe('fetchWithin', () => {
     it('gives an upload a second more for each 10 kB it sends', async () => {
         const silent = silentFetch();
 
-        const outcome = watch(fetchWithin(silent.fetch, LIST_FOLDER, { method: 'POST' }, 'files/upload', 100_000));
+        const outcome = watch(fetchWithin(silent.fetch, LIST_FOLDER, { method: 'POST' }, 'files/upload', { sentBytes: 100_000 }));
         await vi.advanceTimersByTimeAsync(69_999);
         expect(outcome.settled).toBe(false);
         await vi.advanceTimersByTimeAsync(1);
@@ -95,6 +95,31 @@ describe('fetchWithin', () => {
             name: 'TimeoutError',
             message: 'Dropbox didn\'t answer files/download within its time limit of 65 seconds.',
         });
+    });
+
+    it('gives a call Dropbox holds open, as a long poll, that time more', async () => {
+        const silent = silentFetch();
+
+        const outcome = watch(fetchWithin(silent.fetch, LIST_FOLDER, { method: 'POST' }, 'files/list_folder/longpoll', { heldMs: 180_000 }));
+        await vi.advanceTimersByTimeAsync(239_999);
+        expect(outcome.settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+
+        expect(outcome.error).toMatchObject({ name: 'TimeoutError', message: expect.stringContaining('240 seconds') });
+    });
+
+    it('stops at once when the caller\'s signal aborts, and throws its reason', async () => {
+        const silent = silentFetch();
+        const caller = new AbortController();
+        const reason = new Error('the app went to the background');
+
+        const outcome = watch(fetchWithin(silent.fetch, LIST_FOLDER, { method: 'POST' }, 'files/list_folder/longpoll', { signal: caller.signal }));
+        await silent.sent;
+        caller.abort(reason);
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(outcome.error).toBe(reason);
+        expect(vi.getTimerCount()).toBe(0);
     });
 
     it('returns an answer that comes in time, read, with its status and headers', async () => {
