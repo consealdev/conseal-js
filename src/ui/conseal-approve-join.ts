@@ -16,7 +16,8 @@ export interface ApproveDoneDetail
 /**
  * Approves or denies a new device's join request, on a device that's in the circle. It shows the request's
  * verification code, and approves only once the user confirms it matches the code on the new device: that comparison
- * is the ceremony's defence against someone posting a request of their own.
+ * is the ceremony's defence against someone posting a request of their own. The request carries no device name, which
+ * anyone could write: the code is what says which device asks.
  *
  * @fires approve-done - the request is approved, and the new device can finish; `detail` is an `ApproveDoneDetail`
  * @fires deny-done - the request is denied
@@ -63,8 +64,6 @@ export class ConsealApproveJoin extends CircleElement
         if (this._loading) return html`<div class="card"><div class="status">Looking for requests…</div></div>`;
         if (join === undefined) return this._renderNone();
 
-        const name = join.request.deviceMeta?.name ?? 'Unknown device';
-        const platform = join.request.deviceMeta?.platform ?? 'Unknown';
         return html`
             <div class="card stack loose">
                 <div class="stack tight">
@@ -75,8 +74,6 @@ export class ConsealApproveJoin extends CircleElement
                     </div>
                 </div>
                 <div class="sub">
-                    <strong>Device:</strong> ${name}<br />
-                    <strong>Platform:</strong> ${platform}<br />
                     <strong>Asked at:</strong> ${new Date(join.receivedAt).toLocaleTimeString()}
                 </div>
                 <div class="stack tight codebox">
@@ -84,8 +81,8 @@ export class ConsealApproveJoin extends CircleElement
                     <div class="code">${join.verificationCode}</div>
                 </div>
                 <div class="warning">
-                    Only approve a device you recognise, and only if its code matches exactly. A different code means
-                    someone may be intercepting the request.
+                    Only approve a request you started yourself, on a device you have with you, and only if its code
+                    matches exactly. A different code means someone may be intercepting the request.
                 </div>
                 <div class="stack">
                     <label class="check">

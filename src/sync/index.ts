@@ -21,12 +21,13 @@ export type {
     JoinStatus,
     NewCircle,
     PendingJoinRequest,
+    StoredDevice,
 } from './circle-transport.js';
 
 export { IndexedDbCircleStore, MemoryCircleStore } from './circle-store.js';
 export type { CircleStore, CircleStoreKey } from './circle-store.js';
 
-export type { EncodedSealed, EncodedWrappedAek } from './encoding.js';
+export type { EncodedSealed, EncodedSealedMeta, EncodedWrappedAek } from './encoding.js';
 
 export { SyncEngine } from './sync-engine.js';
 export type { Keyring, SyncEngineOptions, SyncEvent, SyncReport } from './sync-engine.js';

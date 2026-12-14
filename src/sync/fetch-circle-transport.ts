@@ -3,13 +3,12 @@
 import type { JoinRequest } from '../core/index.js';
 import type {
     CircleTransport,
-    DeviceInfo,
-    DeviceMeta,
     JoinStatus,
     NewCircle,
     PendingJoinRequest,
+    StoredDevice,
 } from './circle-transport.js';
-import type { EncodedSealed, EncodedWrappedAek } from './encoding.js';
+import type { EncodedSealed, EncodedSealedMeta, EncodedWrappedAek } from './encoding.js';
 import { SyncProtocolError, SyncTransportError } from './errors.js';
 import {
     FetchClient,
@@ -60,11 +59,11 @@ export class FetchCircleTransport implements CircleTransport
     public async saveWrappedAek(
         deviceId: string,
         wrappedAek: EncodedWrappedAek,
-        deviceMeta: DeviceMeta,
+        sealedMeta: EncodedSealedMeta | undefined,
         challengeId?: string,
     ): Promise<void>
     {
-        await this._client.send('PUT', `${devicePath(deviceId)}/wrapped-aek`, { wrappedAek, deviceMeta, challengeId });
+        await this._client.send('PUT', `${devicePath(deviceId)}/wrapped-aek`, { wrappedAek, sealedMeta, challengeId });
     }
 
     public async createJoin(request: JoinRequest): Promise<{ challengeId: string; aekCommitment: string }>
@@ -114,13 +113,12 @@ export class FetchCircleTransport implements CircleTransport
         await this._client.send('POST', `${joinPath(challengeId)}/deny`);
     }
 
-    public async listDevices(): Promise<DeviceInfo[]>
+    public async listDevices(): Promise<StoredDevice[]>
     {
         const body = await this._client.send('GET', '/devices');
         return field(body, 'devices', isArray).map(device => ({
             deviceId: field(device, 'deviceId', isString),
-            name: optionalField(device, 'name', isString),
-            platform: optionalField(device, 'platform', isString),
+            sealedMeta: optionalField(device, 'sealedMeta', isObject) as EncodedSealedMeta | undefined,
             registeredAt: optionalField(device, 'registeredAt', isString),
         }));
     }

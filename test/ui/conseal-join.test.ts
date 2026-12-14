@@ -62,7 +62,7 @@ describe('<conseal-join> with <conseal-approve-join>', () => {
 
         expect(find(join, '.code').textContent).to.match(/\S/);
         expect(find(element, '.code').textContent).to.equal(find(join, '.code').textContent);
-        expect(textOf(element)).to.include('Phone');
+        expect(textOf(element)).not.to.include('Phone', 'the request carries no name');
     });
 
     it('adds the phone once the laptop approves and the phone enters the passphrase', async () => {
@@ -163,6 +163,7 @@ describe('<conseal-join> with <conseal-approve-join>', () => {
 
         await device(server).startJoin({ name: 'Tablet' });
         await press(element, 'Check again');
-        await waitUntil(() => textOf(element).includes('Tablet'), 'The laptop never found the request.');
+        await waitUntil(() => textOf(element).includes('Asked at'), 'The laptop never found the request.');
+        expect(textOf(element)).not.to.include('Tablet');
     });
 });

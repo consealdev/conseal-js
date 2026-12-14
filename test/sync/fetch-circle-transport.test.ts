@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { CircleClient } from '../../src/sync/circle-client.js';
 import { MemoryCircleStore } from '../../src/sync/circle-store.js';
 import type { CircleTransport } from '../../src/sync/circle-transport.js';
-import type { EncodedSealed, EncodedWrappedAek } from '../../src/sync/encoding.js';
+import type { EncodedSealed, EncodedSealedMeta, EncodedWrappedAek } from '../../src/sync/encoding.js';
 import { SyncProtocolError, SyncTransportError } from '../../src/sync/errors.js';
 import { FetchCircleTransport } from '../../src/sync/fetch-circle-transport.js';
 import { errorAnswer, stubFetch, type SentRequest, type StubAnswer, type StubFetch } from '../support/stub-fetch.js';
@@ -16,6 +16,7 @@ const COMMITMENT = 'n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=';
 const WRAPPED: EncodedWrappedAek = { wrappedKey: 'd3JhcHBlZA==', salt: 'c2FsdA==' };
 const PUBLIC_KEY: JsonWebKey = { kty: 'EC', crv: 'P-256', x: 'eA', y: 'eQ' };
 const SEALED: EncodedSealed = { ciphertext: 'c2VhbGVk', iv: 'aXY=', ephemeralPublicKey: PUBLIC_KEY };
+const SEALED_META: EncodedSealedMeta = { ciphertext: 'bmFtZQ==', iv: 'aXY=' };
 const REQUEST: JoinRequest = { deviceId: DEVICE, ephemeralPublicKey: PUBLIC_KEY, createdAt: '2026-10-14T12:00:00.000Z' };
 
 function transport(answer: (request: SentRequest) => StubAnswer): { transport: FetchCircleTransport; stub: StubFetch }
@@ -27,9 +28,9 @@ function transport(answer: (request: SentRequest) => StubAnswer): { transport: F
 /** Every method of the transport, with the request it sends and an answer the contract allows. */
 const ROUTES: Record<string, { call: (t: CircleTransport) => Promise<unknown>; sends: string; body?: unknown; answer: StubAnswer }> = {
     createCircle: {
-        call: t => t.createCircle({ deviceId: DEVICE, aekCommitment: COMMITMENT, wrappedAek: WRAPPED, deviceMeta: { name: 'Laptop' } }),
+        call: t => t.createCircle({ deviceId: DEVICE, aekCommitment: COMMITMENT, wrappedAek: WRAPPED, sealedMeta: SEALED_META }),
         sends: `POST ${BASE}`,
-        body: { deviceId: DEVICE, aekCommitment: COMMITMENT, wrappedAek: WRAPPED, deviceMeta: { name: 'Laptop' } },
+        body: { deviceId: DEVICE, aekCommitment: COMMITMENT, wrappedAek: WRAPPED, sealedMeta: SEALED_META },
         answer: { status: 204 },
     },
     getCommitment: {
@@ -43,9 +44,9 @@ const ROUTES: Record<string, { call: (t: CircleTransport) => Promise<unknown>; s
         answer: { status: 200, body: { wrappedAek: WRAPPED } },
     },
     saveWrappedAek: {
-        call: t => t.saveWrappedAek(DEVICE, WRAPPED, { name: 'Phone', platform: 'iOS' }, CHALLENGE),
+        call: t => t.saveWrappedAek(DEVICE, WRAPPED, SEALED_META, CHALLENGE),
         sends: `PUT ${BASE}/devices/${DEVICE}/wrapped-aek`,
-        body: { wrappedAek: WRAPPED, deviceMeta: { name: 'Phone', platform: 'iOS' }, challengeId: CHALLENGE },
+        body: { wrappedAek: WRAPPED, sealedMeta: SEALED_META, challengeId: CHALLENGE },
         answer: { status: 204 },
     },
     createJoin: {
@@ -138,12 +139,12 @@ describe('FetchCircleTransport', () => {
         expect(await t.getWrappedAek(DEVICE)).toBeUndefined();
     });
 
-    it('leaves challengeId out of a save after a recovery', async () => {
+    it('leaves challengeId and the sealed name out of a save that has neither', async () => {
         const { transport: t, stub } = transport(() => ({ status: 204 }));
 
-        await t.saveWrappedAek(DEVICE, WRAPPED, {});
+        await t.saveWrappedAek(DEVICE, WRAPPED, undefined);
 
-        expect(stub.sent[0]?.body).toEqual({ wrappedAek: WRAPPED, deviceMeta: {} });
+        expect(stub.sent[0]?.body).toStrictEqual({ wrappedAek: WRAPPED });
     });
 
     it('returns the challenge and the commitment of a new join', async () => {
@@ -188,15 +189,15 @@ describe('FetchCircleTransport', () => {
         await expect(t.listPendingJoins()).rejects.toThrow(SyncProtocolError);
     });
 
-    it('lists the devices, leaving out what a device didn\'t say about itself', async () => {
+    it('lists the devices with their sealed names, leaving out a device that sealed none', async () => {
         const devices = [
-            { deviceId: DEVICE, name: 'Laptop', platform: 'macOS', registeredAt: '2026-10-14T12:00:00Z' },
-            { deviceId: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d', name: null, registeredAt: '2026-10-14T12:01:00Z' },
+            { deviceId: DEVICE, sealedMeta: SEALED_META, registeredAt: '2026-10-14T12:00:00Z' },
+            { deviceId: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d', sealedMeta: null, registeredAt: '2026-10-14T12:01:00Z' },
         ];
         const { transport: t } = transport(() => ({ status: 200, body: { devices } }));
 
         expect(await t.listDevices()).toEqual([
-            { deviceId: DEVICE, name: 'Laptop', platform: 'macOS', registeredAt: '2026-10-14T12:00:00Z' },
+            { deviceId: DEVICE, sealedMeta: SEALED_META, registeredAt: '2026-10-14T12:00:00Z' },
             { deviceId: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d', registeredAt: '2026-10-14T12:01:00Z' },
         ]);
     });

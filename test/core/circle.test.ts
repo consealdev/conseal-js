@@ -228,14 +228,9 @@ describe('createJoinRequest', () => {
         expect(() => new Date(request.createdAt)).not.toThrow();
     });
 
-    it('includes deviceMeta when provided', async () => {
-        const { request } = await createJoinRequest(makeCommitment(), { name: 'iPhone 15', platform: 'ios' });
-        expect(request.deviceMeta).toEqual({ name: 'iPhone 15', platform: 'ios' });
-    });
-
-    it('omits deviceMeta when not provided', async () => {
+    it('carries no name: only the device id, the public key and the time', async () => {
         const { request } = await createJoinRequest(makeCommitment());
-        expect(request.deviceMeta).toBeUndefined();
+        expect(Object.keys(request).sort()).toEqual(['createdAt', 'deviceId', 'ephemeralPublicKey']);
     });
 
     it('returns an ephemeral private key CryptoKey', async () => {
@@ -396,10 +391,7 @@ describe('full ceremony', () => {
         const { wrappedAEK: foundingWrappedAEK, aekCommitment } = await initCircle(mnemonic, passphrase1, sk1);
 
         // New device initiates the join
-        const { request, ephemeralPrivateKey, verificationCode } = await createJoinRequest(aekCommitment, {
-            name: 'Laptop',
-            platform: 'web',
-        });
+        const { request, ephemeralPrivateKey, verificationCode } = await createJoinRequest(aekCommitment);
 
         // Trusted device derives the same code from the request and its own commitment, and confirms it matches
         const codeFromRequest = await deriveVerificationCode(request.ephemeralPublicKey, aekCommitment);

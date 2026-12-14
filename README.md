@@ -7,8 +7,7 @@ and has the circle's screens as Lit components. The server stores and orders cip
 
 The server is [Conseal for ASP.NET Core](https://github.com/consealdev/conseal-dotnet), or any backend built to the same
 [contract](https://github.com/consealdev/conseal/tree/main/spec). With no server, the records and the circle are files
-in the app's folder on the user's own Dropbox, which holds what a server would: ciphertext, wrapped keys, and the
-devices' names.
+in the app's folder on the user's own Dropbox, which holds what a server would: ciphertext and wrapped keys.
 
 ## Installation
 

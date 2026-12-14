@@ -57,7 +57,7 @@ async function main()
 
     // Fetch join request from relay
     const { serverReceivedAt, ...joinRequest } = await get('join-request');
-    console.log(`[human] join request from: ${joinRequest.deviceMeta?.name} (${joinRequest.deviceMeta?.platform})`);
+    console.log(`[human] join request from device ${joinRequest.deviceId}`);
 
     // Derive the verification code from the service's ephemeral public key and the
     // human's own commitment, never one the relay supplies

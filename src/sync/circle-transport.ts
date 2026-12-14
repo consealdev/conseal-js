@@ -1,19 +1,30 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 
 import type { JoinRequest } from '../core/index.js';
-import type { EncodedSealed, EncodedWrappedAek } from './encoding.js';
+import type { EncodedSealed, EncodedSealedMeta, EncodedWrappedAek } from './encoding.js';
 
-/** What a device says about itself in the device list. */
+/**
+ * What a device says about itself in the device list. `CircleClient` seals it under the AEK before any transport sees
+ * it, so only the circle's devices read it.
+ */
 export interface DeviceMeta
 {
     name?: string | undefined;
     platform?: string | undefined;
 }
 
-/** A device in the circle, as the server lists it. */
+/** A device in the circle, its name and platform opened with the AEK. */
 export interface DeviceInfo extends DeviceMeta
 {
     deviceId: string;
+    registeredAt?: string | undefined;
+}
+
+/** A device in the circle, as the server lists it: its name and platform sealed, and when it joined. */
+export interface StoredDevice
+{
+    deviceId: string;
+    sealedMeta?: EncodedSealedMeta | undefined;
     registeredAt?: string | undefined;
 }
 
@@ -24,7 +35,8 @@ export interface NewCircle
     /** SHA-256 of the raw AEK, base64. Written once: a server that lets it change allows key substitution. */
     aekCommitment: string;
     wrappedAek: EncodedWrappedAek;
-    deviceMeta: DeviceMeta;
+    /** The device's name and platform, sealed under the AEK; undefined when it gives neither. */
+    sealedMeta?: EncodedSealedMeta | undefined;
 }
 
 /** A join request waiting for approval, as the server holds it. */
@@ -61,10 +73,16 @@ export interface CircleTransport
     getWrappedAek(deviceId: string): Promise<EncodedWrappedAek | undefined>;
 
     /**
-     * Stores a device's wrapped AEK. `challengeId` is set when the device joined through the ceremony, and the
-     * server consumes the challenge; it is absent after a recovery.
+     * Stores a device's wrapped AEK, and its name and platform sealed under the AEK: an undefined `sealedMeta` keeps
+     * the ones stored. `challengeId` is set when the device joined through the ceremony, and the server consumes the
+     * challenge; it is absent after a recovery.
      */
-    saveWrappedAek(deviceId: string, wrappedAek: EncodedWrappedAek, deviceMeta: DeviceMeta, challengeId?: string): Promise<void>;
+    saveWrappedAek(
+        deviceId: string,
+        wrappedAek: EncodedWrappedAek,
+        sealedMeta: EncodedSealedMeta | undefined,
+        challengeId?: string,
+    ): Promise<void>;
 
     /** Posts a new device's join request. Returns its challenge and the account's AEK commitment. */
     createJoin(request: JoinRequest): Promise<{ challengeId: string; aekCommitment: string }>;
@@ -78,7 +96,7 @@ export interface CircleTransport
 
     denyJoin(challengeId: string): Promise<void>;
 
-    listDevices(): Promise<DeviceInfo[]>;
+    listDevices(): Promise<StoredDevice[]>;
 
     revokeDevice(deviceId: string): Promise<void>;
 }

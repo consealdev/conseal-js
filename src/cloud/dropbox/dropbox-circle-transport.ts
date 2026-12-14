@@ -3,13 +3,12 @@
 import type { JoinRequest } from '../../core/index.js';
 import type {
     CircleTransport,
-    DeviceInfo,
-    DeviceMeta,
     JoinStatus,
     NewCircle,
     PendingJoinRequest,
+    StoredDevice,
 } from '../../sync/circle-transport.js';
-import type { EncodedSealed, EncodedWrappedAek } from '../../sync/encoding.js';
+import type { EncodedSealed, EncodedSealedMeta, EncodedWrappedAek } from '../../sync/encoding.js';
 import { SyncProtocolError, SyncTransportError } from '../../sync/errors.js';
 import {
     checkedFolder,
@@ -34,12 +33,11 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 const CHALLENGE_ID = /^[0-9a-f]{32}$/;
 const LIST_PAGE_ITEMS = 100;
 
-/** A device's file: its wrapped AEK, and what it says about itself. */
+/** A device's file: its wrapped AEK, its name and platform sealed under the AEK, and when it joined. */
 interface DeviceFile
 {
     wrappedAek: EncodedWrappedAek;
-    name?: string | undefined;
-    platform?: string | undefined;
+    sealedMeta?: EncodedSealedMeta | undefined;
     registeredAt?: string | undefined;
 }
 
@@ -53,7 +51,8 @@ type JoinFile =
  * which the devices read and write with the user's own access token.
  *
  * - `circle/commitment.json`: the AEK commitment, written once, as a new file that Dropbox refuses to write over.
- * - `circle/devices/<deviceId>.json`: a device's wrapped AEK, its name and platform. Revoking deletes it.
+ * - `circle/devices/<deviceId>.json`: a device's wrapped AEK, its name and platform sealed under the AEK, and when it
+ *   joined. Revoking deletes it.
  * - `circle/joins/<challengeId>.json`: a join request, then its answer, written over the request's version so only
  *   one device answers it. Its time is Dropbox's clock, the `serverReceivedAt` the ceremony takes, and it expires 5
  *   minutes after it; an approval starts a fresh 5 minutes for the joining device to finish. The joining device
@@ -89,7 +88,7 @@ export class DropboxCircleTransport implements CircleTransport
     public async createCircle(circle: NewCircle): Promise<void>
     {
         const devicePath = this._devicePath(circle.deviceId);
-        await this._client.upload(devicePath, 'overwrite', jsonBytes(deviceFile(circle.wrappedAek, circle.deviceMeta, undefined)));
+        await this._client.upload(devicePath, 'overwrite', jsonBytes(deviceFile(circle.wrappedAek, circle.sealedMeta, undefined)));
         try
         {
             await this._client.upload(this._commitmentPath(), 'add', jsonBytes({ aekCommitment: circle.aekCommitment }));
@@ -119,7 +118,7 @@ export class DropboxCircleTransport implements CircleTransport
     public async saveWrappedAek(
         deviceId: string,
         wrappedAek: EncodedWrappedAek,
-        deviceMeta: DeviceMeta,
+        sealedMeta: EncodedSealedMeta | undefined,
         challengeId?: string,
     ): Promise<void>
     {
@@ -134,7 +133,8 @@ export class DropboxCircleTransport implements CircleTransport
         }
 
         const existing = await this._readDevice(this._devicePath(deviceId), deviceId);
-        await this._client.upload(this._devicePath(deviceId), 'overwrite', jsonBytes(deviceFile(wrappedAek, deviceMeta, existing?.registeredAt)));
+        const file = deviceFile(wrappedAek, sealedMeta ?? existing?.sealedMeta, existing?.registeredAt);
+        await this._client.upload(this._devicePath(deviceId), 'overwrite', jsonBytes(file));
         if (challengeId !== undefined) await this._client.delete(this._joinPath(challengeId));
     }
 
@@ -208,15 +208,15 @@ export class DropboxCircleTransport implements CircleTransport
         }
     }
 
-    public async listDevices(): Promise<DeviceInfo[]>
+    public async listDevices(): Promise<StoredDevice[]>
     {
-        const devices: DeviceInfo[] = [];
+        const devices: StoredDevice[] = [];
         for (const file of await this._listFiles(`${this._folder}/devices`))
         {
             const deviceId = idOf(file.name, UUID);
             if (deviceId === undefined) continue;
             const device = await passOver(this._readDevice(`rev:${file.rev}`, deviceId));
-            if (device !== undefined) devices.push({ deviceId, name: device.name, platform: device.platform, registeredAt: device.registeredAt });
+            if (device !== undefined) devices.push({ deviceId, sealedMeta: device.sealedMeta, registeredAt: device.registeredAt });
         }
         return devices;
     }
@@ -369,9 +369,9 @@ function idOf(name: string, pattern: RegExp): string | undefined
     return pattern.test(id) ? id : undefined;
 }
 
-function deviceFile(wrappedAek: EncodedWrappedAek, meta: DeviceMeta, registeredAt: string | undefined): DeviceFile
+function deviceFile(wrappedAek: EncodedWrappedAek, sealedMeta: EncodedSealedMeta | undefined, registeredAt: string | undefined): DeviceFile
 {
-    return { wrappedAek, name: meta.name, platform: meta.platform, registeredAt: registeredAt ?? new Date().toISOString() };
+    return { wrappedAek, sealedMeta, registeredAt: registeredAt ?? new Date().toISOString() };
 }
 
 function deviceOf(value: unknown): DeviceFile | undefined
@@ -379,8 +379,16 @@ function deviceOf(value: unknown): DeviceFile | undefined
     if (!isRecord(value) || !isRecord(value['wrappedAek'])) return undefined;
     const { wrappedKey, salt } = value['wrappedAek'];
     if (typeof wrappedKey !== 'string' || typeof salt !== 'string') return undefined;
-    const text = (field: string): string | undefined => (typeof value[field] === 'string' ? value[field] : undefined);
-    return { wrappedAek: { wrappedKey, salt }, name: text('name'), platform: text('platform'), registeredAt: text('registeredAt') };
+    const registeredAt = typeof value['registeredAt'] === 'string' ? value['registeredAt'] : undefined;
+    return { wrappedAek: { wrappedKey, salt }, sealedMeta: sealedMetaOf(value['sealedMeta']), registeredAt };
+}
+
+/** A device file's sealed name and platform, or undefined when it has none, or one that isn't shaped like one. */
+function sealedMetaOf(value: unknown): EncodedSealedMeta | undefined
+{
+    if (!isRecord(value)) return undefined;
+    const { ciphertext, iv } = value;
+    return typeof ciphertext === 'string' && typeof iv === 'string' ? { ciphertext, iv } : undefined;
 }
 
 function joinOf(value: unknown): JoinFile | undefined
