@@ -4,7 +4,7 @@ import { toBase64Url } from '../../core/index.js';
 import { SyncProtocolError, SyncTransportError } from '../../sync/errors.js';
 import type { FetchFunction } from '../../sync/fetch-client.js';
 import { isRecord, type DropboxTokenSource } from './dropbox-client.js';
-import { fetchWithin } from './time-limit.js';
+import { fetchWithin, type DropboxAnswer } from './time-limit.js';
 
 const AUTHORIZE_URL = 'https://www.dropbox.com/oauth2/authorize';
 const TOKEN_URL = 'https://api.dropboxapi.com/oauth2/token';
@@ -259,7 +259,7 @@ function takePending(storage: SignInStorage): PendingSignIn | undefined
 }
 
 /** A form body is a CORS simple request, so the token endpoint is called without a preflight. */
-function postToken(fetch: FetchFunction | undefined, params: Record<string, string>): Promise<Response>
+function postToken(fetch: FetchFunction | undefined, params: Record<string, string>): Promise<DropboxAnswer>
 {
     return fetchWithin(fetchOf(fetch), TOKEN_URL, { method: 'POST', body: new URLSearchParams(params) }, 'oauth2/token');
 }

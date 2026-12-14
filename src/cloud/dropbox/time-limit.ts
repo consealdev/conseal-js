@@ -8,9 +8,6 @@ export const ANSWER_TIME_LIMIT_MS = 60_000;
 /** The slowest transfer a call allows for: each 10 kB it moves adds a second to its time limit. */
 export const SLOWEST_BYTES_PER_SECOND = 10_000;
 
-/** The statuses whose answer has no body, which a `Response` can't be made with. */
-const NULL_BODY_STATUSES = new Set([101, 103, 204, 205, 304]);
-
 /** What a call's time limit counts beyond Dropbox's minute to answer, and the caller's own way to stop it. */
 export interface TimeLimitOptions
 {
@@ -23,14 +20,54 @@ export interface TimeLimitOptions
 }
 
 /**
+ * A call's answer, read whole within its time limit: its status and headers, and its body, which reads as text, JSON or
+ * bytes without a wait. The bytes are the ones read, not a copy, so a download of a large file holds them once.
+ */
+export class DropboxAnswer
+{
+    public readonly status: number;
+    public readonly headers: Headers;
+    private readonly _body: ArrayBuffer;
+
+    constructor(status: number, headers: Headers, body: ArrayBuffer)
+    {
+        this.status = status;
+        this.headers = headers;
+        this._body = body;
+    }
+
+    /** Whether the status is a success, 200 to 299. */
+    public get ok(): boolean
+    {
+        return this.status >= 200 && this.status < 300;
+    }
+
+    /** The body's bytes: the buffer read, not a copy. */
+    public async arrayBuffer(): Promise<ArrayBuffer>
+    {
+        return this._body;
+    }
+
+    public async text(): Promise<string>
+    {
+        return new TextDecoder().decode(this._body);
+    }
+
+    public async json(): Promise<unknown>
+    {
+        return JSON.parse(await this.text());
+    }
+}
+
+/**
  * Sends a request and reads its whole answer within a time limit: `ANSWER_TIME_LIMIT_MS`, plus a second for each 10 kB
  * it sends and each 10 kB of the file a download says it carries, plus what Dropbox may hold it open (`heldMs`). Past
  * the limit the request is cancelled, and the call throws a `TimeoutError` `DOMException` that names `endpoint` and
  * the limit, so it never waits on a connection that died. A fetch has no time limit of its own.
  *
- * The answer comes back read, so its body can be taken as text, JSON or bytes without a wait.
+ * The answer comes back read (`DropboxAnswer`), so its body can be taken as text, JSON or bytes without a wait.
  */
-export async function fetchWithin(fetch: FetchFunction, url: string, init: RequestInit, endpoint: string, options: TimeLimitOptions = {}): Promise<Response>
+export async function fetchWithin(fetch: FetchFunction, url: string, init: RequestInit, endpoint: string, options: TimeLimitOptions = {}): Promise<DropboxAnswer>
 {
     const { signal } = options;
     signal?.throwIfAborted();
@@ -56,12 +93,7 @@ export async function fetchWithin(fetch: FetchFunction, url: string, init: Reque
             limitMs += transferMs(receivedBytes);
             timer = setTimeout(expire, started + limitMs - Date.now());
         }
-        const body = await response.arrayBuffer();
-        return new Response(NULL_BODY_STATUSES.has(response.status) ? null : body, {
-            status: response.status,
-            statusText: response.statusText,
-            headers: response.headers,
-        });
+        return new DropboxAnswer(response.status, response.headers, await response.arrayBuffer());
     }
     catch (error)
     {

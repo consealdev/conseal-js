@@ -3,7 +3,7 @@
 import { toArrayBuffer } from '../../sync/encoding.js';
 import { SyncProtocolError, SyncTransportError } from '../../sync/errors.js';
 import type { FetchFunction } from '../../sync/fetch-client.js';
-import { fetchWithin } from './time-limit.js';
+import { fetchWithin, type DropboxAnswer } from './time-limit.js';
 
 const API_BASE = 'https://api.dropboxapi.com/2/';
 const CONTENT_BASE = 'https://content.dropboxapi.com/2/';
@@ -123,7 +123,7 @@ export class DropboxClient
      */
     public async download(path: string): Promise<{ file: DropboxFile; bytes: Uint8Array } | undefined>
     {
-        let response: Response;
+        let response: DropboxAnswer;
         try
         {
             response = await this._authorized(token => fetchWithin(this._fetch, `${CONTENT_BASE}files/download`, {
@@ -204,7 +204,7 @@ export class DropboxClient
      * Sends a request with the current access token, and returns its successful answer. Asks for a new token once when
      * Dropbox refuses the token as expired, and waits out a rate limit a few times.
      */
-    private async _authorized(send: (token: string) => Promise<Response>): Promise<Response>
+    private async _authorized(send: (token: string) => Promise<DropboxAnswer>): Promise<DropboxAnswer>
     {
         let token = await this._accessToken();
         let askedAgain = false;
@@ -374,7 +374,7 @@ function entryOf(value: unknown): DropboxEntry[]
 }
 
 /** Dropbox's error body, and how long it asks to wait after a rate limit. */
-async function readApiError(response: Response): Promise<ApiError>
+async function readApiError(response: DropboxAnswer): Promise<ApiError>
 {
     const header = response.headers.get('Retry-After')?.trim();
     const fallback = header !== undefined && /^\d+$/.test(header) ? Number(header) : DEFAULT_RETRY_AFTER_SECONDS;

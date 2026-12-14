@@ -338,6 +338,28 @@ describe('DropboxSyncTransport', () => {
         expect(silent.urls).toEqual(['https://api.dropboxapi.com/2/files/list_folder']);
     });
 
+    it('gives a blob back in the bytes it read from Dropbox, not a copy, so a large file is held once', async () => {
+        const u = await user();
+        let read: ArrayBuffer | undefined;
+        const fetch: FetchFunction = async (url, init) => {
+            const response = await u.dropbox.fetch(url, init);
+            if (url.endsWith('files/download'))
+            {
+                const arrayBuffer = response.arrayBuffer.bind(response);
+                response.arrayBuffer = async () => (read = await arrayBuffer());
+            }
+            return response;
+        };
+        const link = transport(u, { fetch });
+        const [recordId, blobId] = [newRecordId(), newRecordId()];
+        await link.putBlob(NOTES, recordId, blobId, new Uint8Array([1, 2, 3]));
+
+        const blob = await link.getBlob(NOTES, recordId, blobId);
+
+        expect([...blob!]).toEqual([1, 2, 3]);
+        expect(blob!.buffer).toBe(read);
+    });
+
     it('gives an upload a second more for each 10 kB it sends before it gives up on Dropbox', async () => {
         const silent = silentFetch();
         const link = transport(await user(), { fetch: silent.fetch });

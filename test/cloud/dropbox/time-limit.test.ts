@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchWithin } from '../../../src/cloud/dropbox/time-limit.js';
+import { fetchWithin, type DropboxAnswer } from '../../../src/cloud/dropbox/time-limit.js';
 import type { FetchFunction } from '../../../src/sync/fetch-client.js';
 import { silentFetch } from '../../support/silent-fetch.js';
 
@@ -9,11 +9,11 @@ const LIST_FOLDER = 'https://api.dropboxapi.com/2/files/list_folder';
 interface Outcome
 {
     settled: boolean;
-    response?: Response;
+    response?: DropboxAnswer;
     error?: unknown;
 }
 
-function watch(call: Promise<Response>): Outcome
+function watch(call: Promise<DropboxAnswer>): Outcome
 {
     const outcome: Outcome = { settled: false };
     call.then(
