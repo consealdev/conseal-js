@@ -7,9 +7,13 @@ import { isPlainObject } from './values.js';
 /**
  * The collection the contract reserves for the user's identity, and the engine's own: it holds one record, the
  * keyring, which carries the identity's key pairs to every device in the circle. It is both the collection's name on
- * the device and its id on the wire, so no app collection may use it as either.
+ * the device and its id on the wire. Its leading `_` is the mark of the engine's collections, which no app collection
+ * may use in either.
  */
-export const KEYRING_COLLECTION = 'keyring';
+export const KEYRING_COLLECTION = '_keyring';
+
+/** What starts the name and the id of every collection that is the engine's own, and of no app collection. */
+export const ENGINE_COLLECTION_PREFIX = '_';
 
 /** The keyring's fixed id: two devices that create it at once write the same record, so one push conflicts. */
 export const KEYRING_RECORD_ID = '00000000-0000-4000-8000-000000000000';

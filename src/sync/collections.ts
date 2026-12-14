@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 
 import { SyncConfigError } from './errors.js';
-import { KEYRING_COLLECTION } from './identity.js';
+import { ENGINE_COLLECTION_PREFIX } from './identity.js';
 
 const COLLECTION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const RECORD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -18,7 +18,8 @@ export interface CollectionDefinition
 {
     /**
      * The collection's identity on the wire and in storage: an id the app assigns, such as `7f3a9c21`, never its
-     * name, so the server, its logs and its metrics never hold the app's vocabulary. Matches `[A-Za-z0-9_-]{1,64}`.
+     * name, so the server, its logs and its metrics never hold the app's vocabulary. Matches `[A-Za-z0-9_-]{1,64}`,
+     * and doesn't start with `_`, which marks the engine's own collections.
      */
     id: string;
     /** How a remote change combines with this device's copy. `lastWriteWins` when absent; none when immutable. */
@@ -40,9 +41,9 @@ export type CollectionDefinitions<Values extends Record<string, object>> = {
  * Declares the collections an app syncs, typed by the value each one holds, and checks them. A table the registry
  * doesn't name stays on the device: leaving it out is how an app keeps it local.
  *
- * @throws SyncConfigError when an id is invalid or repeated, a name or id is `keyring`, which the engine reserves, a
- * `schemaVersion` isn't a whole number from 1, a local-only field is `schemaVersion`, or an immutable collection names a
- * merge policy.
+ * @throws SyncConfigError when an id is invalid or repeated, a name or id starts with `_`, which the engine reserves for
+ * its own collections such as the keyring, a `schemaVersion` isn't a whole number from 1, a local-only field is
+ * `schemaVersion`, or an immutable collection names a merge policy.
  */
 export function defineCollections<Values extends Record<string, object>>(
     definitions: CollectionDefinitions<Values>,
@@ -67,9 +68,9 @@ export function validateCollections(definitions: Readonly<Record<string, Collect
         const other = names.get(definition.id);
         if (other !== undefined) throw new SyncConfigError(`Collections ${other} and ${name} share id ${definition.id}.`);
         names.set(definition.id, name);
-        if (name === KEYRING_COLLECTION || definition.id === KEYRING_COLLECTION)
+        if (name.startsWith(ENGINE_COLLECTION_PREFIX) || definition.id.startsWith(ENGINE_COLLECTION_PREFIX))
         {
-            throw new SyncConfigError(`Collection ${name} uses ${KEYRING_COLLECTION}, which the engine keeps for the user's identity.`);
+            throw new SyncConfigError(`Collection ${name} has id "${definition.id}"; a name or id that starts with ${ENGINE_COLLECTION_PREFIX} is the engine's own.`);
         }
 
         if (!Number.isInteger(definition.schemaVersion) || definition.schemaVersion < 1)

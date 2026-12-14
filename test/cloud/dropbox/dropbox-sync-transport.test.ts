@@ -381,7 +381,7 @@ describe('DropboxSyncTransport', () => {
     it('gives the engine every collection, the keyring\'s too, with Dropbox\'s limits', async () => {
         const config = await transport(await user()).getConfig();
 
-        expect(config.collections.map(c => c.id)).toEqual(['keyring', NOTES, LISTS]);
+        expect(config.collections.map(c => c.id)).toEqual(['_keyring', NOTES, LISTS]);
         expect(config.collections.every(c => c.maxBlobBytes === 150_000_000 && c.maxRecordBytes > 100_000_000)).toBe(true);
     });
 
@@ -390,6 +390,13 @@ describe('DropboxSyncTransport', () => {
         const clashing = { a: { id: 'Notes', schemaVersion: 1 }, b: { id: 'notes', schemaVersion: 1 } };
 
         expect(() => transport(u, { collections: clashing })).toThrow(SyncConfigError);
+    });
+
+    it('refuses a collection id that starts with _, which marks the engine\'s own collections', async () => {
+        const u = await user();
+        const marked = { notes: { id: '_keyring', schemaVersion: 1 } };
+
+        expect(() => transport(u, { collections: marked })).toThrow(SyncConfigError);
     });
 
     it('refuses a folder that isn\'t \'\' or a path', async () => {

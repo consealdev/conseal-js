@@ -79,7 +79,7 @@ export interface SyncReport
     /** Pushes the server answered with a conflict, merged and pushed again. */
     merged: number;
     /**
-     * The collections that didn't finish, and why. They pick up where they stopped on the next sync. `keyring` is the
+     * The collections that didn't finish, and why. They pick up where they stopped on the next sync. `_keyring` is the
      * engine's own, which carries the user's identity.
      */
     failed: { collection: string; error: unknown }[];
