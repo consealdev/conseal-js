@@ -63,8 +63,8 @@ function rewritten(server: FakeCircleServer, answers: Partial<CircleTransport>):
         createCircle: circle => honest.createCircle(circle),
         getCommitment: () => honest.getCommitment(),
         getWrappedAek: deviceId => honest.getWrappedAek(deviceId),
-        saveWrappedAek: (deviceId, wrappedAek, deviceMeta, challengeId) =>
-            honest.saveWrappedAek(deviceId, wrappedAek, deviceMeta, challengeId),
+        saveWrappedAek: (deviceId, wrappedAek, sealedMeta, challengeId) =>
+            honest.saveWrappedAek(deviceId, wrappedAek, sealedMeta, challengeId),
         createJoin: request => honest.createJoin(request),
         getJoinStatus: challengeId => honest.getJoinStatus(challengeId),
         listPendingJoins: () => honest.listPendingJoins(),
@@ -129,6 +129,93 @@ describe('CircleClient', () => {
         expect(await sameKey(await phone.aek(), await laptop.aek())).toBe(true);
         expect((await phone.devices()).map(listed => listed.name).sort()).toEqual(['laptop', 'phone']);
         expect(server.challenges.size).toBe(0);
+    });
+
+    it('seals each device\'s name and platform: neither the join request nor the server holds them in plain text', async () => {
+        const server = new FakeCircleServer();
+        const phone = device(server);
+        const laptop = device(server);
+        await phone.setup(PASSPHRASE, { name: 'My phone', platform: 'Phone OS' });
+        const session = await laptop.startJoin({ name: 'My laptop', platform: 'Laptop OS' });
+        const join = await onlyPendingJoin(phone);
+        const request = JSON.stringify(join.request);
+        await phone.approveJoin(join, PASSPHRASE, true);
+        await session.check();
+        await session.finish(PASSPHRASE);
+
+        const held = JSON.stringify([...server.devices.values()]);
+        for (const text of [request, held]) expect(text).not.toMatch(/My phone|My laptop|Phone OS|Laptop OS/);
+        expect(await laptop.devices()).toEqual(expect.arrayContaining([
+            expect.objectContaining({ deviceId: await phone.deviceId(), name: 'My phone', platform: 'Phone OS', current: false }),
+            expect.objectContaining({ deviceId: session.deviceId, name: 'My laptop', platform: 'Laptop OS', current: true }),
+        ]));
+    });
+
+    it('lists the devices only while unlocked, since their names open with the AEK', async () => {
+        const server = new FakeCircleServer();
+        const phone = device(server);
+        const tablet = inMemory(server);
+        const { mnemonic } = await phone.setup(PASSPHRASE, { name: 'phone' });
+        await tablet.recover(mnemonic, PASSPHRASE, { deviceMeta: { name: 'tablet' } });
+
+        await phone.lock();
+        await tablet.lock();
+
+        await expect(phone.devices()).rejects.toThrow(LockedError);
+        await expect(tablet.devices()).rejects.toThrow(LockedError);
+        await tablet.unlock(PASSPHRASE);
+        expect((await tablet.devices()).map(listed => listed.name).sort()).toEqual(['phone', 'tablet']);
+    });
+
+    it('lists a device whose sealed name doesn\'t open with no name: one moved from another device, or written without the AEK', async () => {
+        const server = new FakeCircleServer();
+        const phone = device(server);
+        const { mnemonic } = await phone.setup(PASSPHRASE, { name: 'phone', platform: 'iOS' });
+        const tablet = device(server);
+        const { deviceId: tabletId } = await tablet.recover(mnemonic, PASSPHRASE, { deviceMeta: { name: 'tablet' } });
+        const phoneId = await phone.deviceId() as string;
+        const stranger = crypto.randomUUID();
+
+        server.devices.get(tabletId)!.sealedMeta = server.devices.get(phoneId)!.sealedMeta;
+        await server.transport().saveWrappedAek(stranger, { wrappedKey: 'AA==', salt: 'AA==' }, { ciphertext: 'AAAA', iv: toBase64(new Uint8Array(12)) });
+
+        const listed = await phone.devices();
+        expect(listed.find(listedDevice => listedDevice.deviceId === phoneId)).toMatchObject({ name: 'phone', platform: 'iOS' });
+        for (const id of [tabletId, stranger])
+        {
+            const other = listed.find(listedDevice => listedDevice.deviceId === id);
+            expect(other).toBeDefined();
+            expect(other?.name).toBeUndefined();
+            expect(other?.platform).toBeUndefined();
+        }
+    });
+
+    it('keeps the stored name when a device saves its key again without one', async () => {
+        const server = new FakeCircleServer();
+        const phone = device(server);
+        const { mnemonic } = await phone.setup(PASSPHRASE, { name: 'phone', platform: 'iOS' });
+
+        await phone.recover(mnemonic, 'a new passphrase');
+
+        expect(await phone.devices()).toEqual([expect.objectContaining({ name: 'phone', platform: 'iOS', current: true })]);
+    });
+
+    it.each<[string, { name?: string; platform?: string }]>([
+        ['a name over 256 characters', { name: 'n'.repeat(257) }],
+        ['a platform over 64 characters', { platform: 'p'.repeat(65) }],
+    ])('refuses %s before anything is sent', async (_, deviceMeta) => {
+        const server = new FakeCircleServer();
+
+        await expect(device(server).setup(PASSPHRASE, deviceMeta)).rejects.toThrow(TypeError);
+        expect(server.commitment).toBeUndefined();
+
+        const phone = device(server);
+        const { mnemonic } = await phone.setup(PASSPHRASE, { name: 'n'.repeat(256), platform: 'p'.repeat(64) });
+        await expect(device(server).startJoin(deviceMeta)).rejects.toThrow(TypeError);
+        await expect(device(server).recover(mnemonic, PASSPHRASE, { deviceMeta })).rejects.toThrow(TypeError);
+        expect(server.challenges.size).toBe(0);
+        expect(server.devices.size).toBe(1);
+        expect(await phone.devices()).toEqual([expect.objectContaining({ name: 'n'.repeat(256), platform: 'p'.repeat(64) })]);
     });
 
     it('relays the passphrase check only as ciphertext sealed to the joining device', async () => {

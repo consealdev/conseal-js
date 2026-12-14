@@ -394,7 +394,7 @@ describe('channels across circles', () => {
 
         // Afterwards, Bob's laptop joins Bob's circle, through the circle's own ceremony.
         const laptopSecretKey = crypto.getRandomValues(new Uint8Array(16));
-        const { request, ephemeralPrivateKey } = await createJoinRequest(bob.aekCommitment, { name: 'Laptop' });
+        const { request, ephemeralPrivateKey } = await createJoinRequest(bob.aekCommitment);
         const sealedAEK = await authorizeJoin(request, bob.wrappedAEK, PASSPHRASE, bob.secretKey, Date.now());
         const { wrappedAEK } = await finalizeJoin(sealedAEK, ephemeralPrivateKey, PASSPHRASE, laptopSecretKey, bob.aekCommitment);
         const laptopCircleAEK = await unwrapKey(PASSPHRASE, wrappedAEK.wrappedKey, wrappedAEK.salt, laptopSecretKey);

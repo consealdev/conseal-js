@@ -17,6 +17,16 @@ export interface EncodedSealed
     ephemeralPublicKey: JsonWebKey;
 }
 
+/**
+ * A device's name and platform sealed under the AEK, bound to the device's id, in a form JSON can carry. Binary fields
+ * are standard base64.
+ */
+export interface EncodedSealedMeta
+{
+    ciphertext: string;
+    iv: string;
+}
+
 export function encodeWrappedAek(wrapped: WrappedAEK): EncodedWrappedAek
 {
     return { wrappedKey: toBase64(wrapped.wrappedKey), salt: toBase64(wrapped.salt) };

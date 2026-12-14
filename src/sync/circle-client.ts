@@ -19,6 +19,7 @@ import {
 } from '../core/index.js';
 import { IndexedDbCircleStore, type CircleStore } from './circle-store.js';
 import type { CircleTransport, DeviceInfo, DeviceMeta, PendingJoinRequest } from './circle-transport.js';
+import { checkDeviceMeta, openDeviceMeta, sealDeviceMeta } from './device-meta.js';
 import { decodeWrappedAek, encodeSealed, encodeWrappedAek, type EncodedWrappedAek } from './encoding.js';
 import {
     CommitmentMismatchError,
@@ -83,6 +84,7 @@ export interface SetupResult
 
 export interface RecoverOptions
 {
+    /** What this device calls itself in the device list, sealed under the AEK. */
     deviceMeta?: DeviceMeta | undefined;
     /** Revoke every other device once this one is recovered, for when the others may be lost or compromised. */
     revokeOtherDevices?: boolean | undefined;
@@ -144,22 +146,25 @@ export class CircleClient
 
     /**
      * Creates the circle with this as its first device, and unlocks it. The returned mnemonic is the circle's
-     * root of trust: show it to the user once, and never store it.
+     * root of trust: show it to the user once, and never store it. `deviceMeta` is what this device calls itself in the
+     * device list, sealed under the AEK; a name over 256 characters or a platform over 64 throws `TypeError`.
      */
     public async setup(passphrase: string, deviceMeta: DeviceMeta = {}): Promise<SetupResult>
     {
+        checkDeviceMeta(deviceMeta);
         const mnemonic = generateMnemonic();
         const secretKey = generateSecretKey();
         const { wrappedAEK, aekCommitment, deviceId } = await initCircle(mnemonic, passphrase, secretKey);
         const commitment = toBase64(aekCommitment);
+        const aek = await unwrapAek(passphrase, wrappedAEK, secretKey);
 
         await this._transport.createCircle({
             deviceId,
             aekCommitment: commitment,
             wrappedAek: encodeWrappedAek(wrappedAEK),
-            deviceMeta,
+            sealedMeta: await sealDeviceMeta(aek, deviceId, deviceMeta),
         });
-        await this._keep(deviceId, secretKey, wrappedAEK, passphrase, commitment);
+        await this._keep(deviceId, secretKey, wrappedAEK, aek, commitment);
         return { mnemonic, deviceId, aekCommitment: commitment };
     }
 
@@ -273,10 +278,13 @@ export class CircleClient
     /**
      * Recovers the circle on this device from the mnemonic, under a new passphrase. The recovered key is checked
      * against the account's commitment before anything is registered, so a mistyped phrase that still passes the
-     * BIP-39 checksum is refused with `CommitmentMismatchError` rather than replacing the circle's key.
+     * BIP-39 checksum is refused with `CommitmentMismatchError` rather than replacing the circle's key. A name over
+     * 256 characters or a platform over 64 throws `TypeError`.
      */
     public async recover(mnemonic: string, newPassphrase: string, options: RecoverOptions = {}): Promise<{ deviceId: string; aekCommitment: string }>
     {
+        const deviceMeta = options.deviceMeta ?? {};
+        checkDeviceMeta(deviceMeta);
         const aek = await recoverWithMnemonic(mnemonic, true);
         const commitment = toBase64(await digest(await crypto.subtle.exportKey('raw', aek)));
         const published = await this._transport.getCommitment();
@@ -297,8 +305,8 @@ export class CircleClient
         const secretKey = generateSecretKey();
         const wrapped = await wrapKey(newPassphrase, aek, secretKey);
 
-        await this._transport.saveWrappedAek(deviceId, encodeWrappedAek(wrapped), options.deviceMeta ?? {});
-        await this._keep(deviceId, secretKey, wrapped, newPassphrase, commitment);
+        await this._transport.saveWrappedAek(deviceId, encodeWrappedAek(wrapped), await sealDeviceMeta(aek, deviceId, deviceMeta));
+        await this._keep(deviceId, secretKey, wrapped, aek, commitment);
 
         if (options.revokeOtherDevices)
         {
@@ -316,15 +324,20 @@ export class CircleClient
      *
      * The code covers the account's commitment, which the device reads before its key pair exists, so whoever
      * supplies it can't choose it after seeing the key. The session checks the AEK against that same commitment.
+     *
+     * `deviceMeta` is what this device calls itself in the device list. The request doesn't carry it: the device seals
+     * it under the AEK once it holds it, as it finishes. A name over 256 characters or a platform over 64 throws
+     * `TypeError`.
      */
     public async startJoin(deviceMeta: DeviceMeta = {}): Promise<JoinSession>
     {
+        checkDeviceMeta(deviceMeta);
         const aekCommitment = await this._transport.getCommitment();
         if (aekCommitment === undefined)
         {
             throw new CommitmentMismatchError('The account has no circle to join.');
         }
-        const { request, ephemeralPrivateKey, verificationCode } = await createJoinRequest(fromBase64(aekCommitment), deviceMeta);
+        const { request, ephemeralPrivateKey, verificationCode } = await createJoinRequest(fromBase64(aekCommitment));
         const { challengeId } = await this._transport.createJoin(request);
 
         return new JoinSession({
@@ -335,8 +348,10 @@ export class CircleClient
             aekCommitment,
             ephemeralPrivateKey,
             complete: async (wrapped, secretKey, passphrase) => {
-                await this._transport.saveWrappedAek(request.deviceId, encodeWrappedAek(wrapped), deviceMeta, challengeId);
-                await this._keep(request.deviceId, secretKey, wrapped, passphrase, aekCommitment);
+                const aek = await unwrapAek(passphrase, wrapped, secretKey);
+                const sealedMeta = await sealDeviceMeta(aek, request.deviceId, deviceMeta);
+                await this._transport.saveWrappedAek(request.deviceId, encodeWrappedAek(wrapped), sealedMeta, challengeId);
+                await this._keep(request.deviceId, secretKey, wrapped, aek, aekCommitment);
             },
         });
     }
@@ -401,12 +416,22 @@ export class CircleClient
         return this._transport.denyJoin(challengeId);
     }
 
-    /** The circle's devices, this one marked `current`. */
+    /**
+     * The circle's devices, this one marked `current`, each with its name and platform opened with the AEK. A device
+     * whose name doesn't open, as one written without the AEK, has neither. Throws `LockedError` until the device is
+     * unlocked.
+     */
     public async devices(): Promise<CircleDevice[]>
     {
+        const aek = await this.aek();
         const current = await this.deviceId();
         const devices = await this._transport.listDevices();
-        return devices.map(device => ({ ...device, current: device.deviceId === current }));
+        return Promise.all(devices.map(async ({ deviceId, sealedMeta, registeredAt }) => ({
+            deviceId,
+            ...await openDeviceMeta(aek, deviceId, sealedMeta),
+            registeredAt,
+            current: deviceId === current,
+        })));
     }
 
     /**
@@ -441,16 +466,15 @@ export class CircleClient
         return { secretKey, wrapped: decodeWrappedAek(encoded) };
     }
 
-    /** Keeps a device's keys, and the commitment it took the AEK with, and unlocks it. */
+    /** Keeps a device's keys, and the commitment it took the AEK with, and unlocks it with the AEK, given extractable. */
     private async _keep(
         deviceId: string,
         secretKey: Uint8Array,
         wrapped: WrappedAEK,
-        passphrase: string,
+        aek: CryptoKey,
         aekCommitment: string,
     ): Promise<void>
     {
-        const aek = await unwrapAek(passphrase, wrapped, secretKey);
         await this._store.put('deviceId', deviceId);
         await this._store.put('secretKey', secretKey);
         await this._store.put('wrappedAek', encodeWrappedAek(wrapped));

@@ -1,17 +1,16 @@
 import type { JoinRequest } from '../../src/core/index.js';
 import type {
     CircleTransport,
-    DeviceInfo,
-    DeviceMeta,
     JoinStatus,
     NewCircle,
     PendingJoinRequest,
+    StoredDevice,
 } from '../../src/sync/circle-transport.js';
-import type { EncodedSealed, EncodedWrappedAek } from '../../src/sync/encoding.js';
+import type { EncodedSealed, EncodedSealedMeta, EncodedWrappedAek } from '../../src/sync/encoding.js';
 
 const JOIN_TTL_MS = 5 * 60 * 1000;
 
-interface Device extends DeviceInfo
+interface Device extends StoredDevice
 {
     wrappedAek: EncodedWrappedAek;
     revoked: boolean;
@@ -60,7 +59,7 @@ class FakeCircleTransport implements CircleTransport
     {
         if (this._server.commitment !== undefined) throw new Error('409: the circle exists.');
         this._server.commitment = circle.aekCommitment;
-        this._register(circle.deviceId, circle.wrappedAek, circle.deviceMeta);
+        this._register(circle.deviceId, circle.wrappedAek, circle.sealedMeta);
     }
 
     public async getCommitment(): Promise<string | undefined>
@@ -77,7 +76,7 @@ class FakeCircleTransport implements CircleTransport
     public async saveWrappedAek(
         deviceId: string,
         wrappedAek: EncodedWrappedAek,
-        deviceMeta: DeviceMeta,
+        sealedMeta: EncodedSealedMeta | undefined,
         challengeId?: string,
     ): Promise<void>
     {
@@ -92,7 +91,7 @@ class FakeCircleTransport implements CircleTransport
             this._server.challenges.delete(challengeId);
         }
         if (this._server.devices.get(deviceId)?.revoked) throw new Error('403: the device is revoked.');
-        this._register(deviceId, wrappedAek, deviceMeta);
+        this._register(deviceId, wrappedAek, sealedMeta);
     }
 
     public async createJoin(request: JoinRequest): Promise<{ challengeId: string; aekCommitment: string }>
@@ -159,11 +158,11 @@ class FakeCircleTransport implements CircleTransport
         if (challenge.status === 'pending') challenge.status = 'denied';
     }
 
-    public async listDevices(): Promise<DeviceInfo[]>
+    public async listDevices(): Promise<StoredDevice[]>
     {
         return [...this._server.devices.values()]
             .filter(device => !device.revoked)
-            .map(({ deviceId, name, platform, registeredAt }) => ({ deviceId, name, platform, registeredAt }));
+            .map(({ deviceId, sealedMeta, registeredAt }) => ({ deviceId, sealedMeta, registeredAt }));
     }
 
     public async revokeDevice(deviceId: string): Promise<void>
@@ -175,12 +174,13 @@ class FakeCircleTransport implements CircleTransport
         device.revoked = true;
     }
 
-    private _register(deviceId: string, wrappedAek: EncodedWrappedAek, deviceMeta: DeviceMeta): void
+    /** Stores a device as the contract says: a save without a sealed name and platform keeps the ones stored. */
+    private _register(deviceId: string, wrappedAek: EncodedWrappedAek, sealedMeta: EncodedSealedMeta | undefined): void
     {
         const existing = this._server.devices.get(deviceId);
         this._server.devices.set(deviceId, {
             deviceId,
-            ...deviceMeta,
+            sealedMeta: sealedMeta ?? existing?.sealedMeta,
             registeredAt: existing?.registeredAt ?? new Date(this._server.now()).toISOString(),
             wrappedAek,
             revoked: false,

@@ -57,7 +57,7 @@ async function main()
 
     // createJoinRequest generates an ephemeral ECDH key pair for the ceremony
     const { request: joinRequest, ephemeralPrivateKey, verificationCode } =
-        await createJoinRequest(aekCommitment, { name: 'analytics-service', platform: 'node' });
+        await createJoinRequest(aekCommitment);
 
     console.log(`[service] verification code: ${verificationCode}`);
     console.log('  ^^^ The human must confirm this matches the code in step 3 before proceeding.\n');

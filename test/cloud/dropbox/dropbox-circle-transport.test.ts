@@ -10,6 +10,12 @@ const FOLDER = '/conseal';
 const SIX_MINUTES = 6 * 60 * 1000;
 const SEALED = { ciphertext: '', iv: '', ephemeralPublicKey: {} };
 
+/** A file's bytes as text, or an empty string for a file that isn't there. */
+function text(bytes: Uint8Array | undefined): string
+{
+    return bytes === undefined ? '' : new TextDecoder().decode(bytes);
+}
+
 function joinPath(challengeId: string): string
 {
     return `${FOLDER}/circle/joins/${challengeId}.json`;
@@ -75,6 +81,40 @@ describe('DropboxCircleTransport', () => {
             `${FOLDER}/circle/devices/${await laptop.deviceId()}.json`,
             `${FOLDER}/circle/devices/${await phone.deviceId()}.json`,
         ].sort());
+    });
+
+    it('keeps each device\'s name and platform sealed: no file in the circle holds them in plain text', async () => {
+        const dropbox = new FakeDropbox();
+        const phone = device(dropbox);
+        await phone.setup(PASSPHRASE, { name: 'My phone', platform: 'Phone OS' });
+        const laptop = device(dropbox);
+        const session = await laptop.startJoin({ name: 'My laptop', platform: 'Laptop OS' });
+        const join = await onlyPendingJoin(phone);
+        const files = [text(dropbox.read(joinPath(join.challengeId)))];
+        await phone.approveJoin(join, PASSPHRASE, true);
+        await session.check();
+        await session.finish(PASSPHRASE);
+        files.push(...dropbox.files(`${FOLDER}/circle`).map(path => text(dropbox.read(path))));
+
+        for (const file of files) expect(file).not.toMatch(/My phone|My laptop|Phone OS|Laptop OS/);
+        const laptopFile = JSON.parse(text(dropbox.read(`${FOLDER}/circle/devices/${session.deviceId}.json`))) as object;
+        expect(Object.keys(laptopFile).sort()).toEqual(['registeredAt', 'sealedMeta', 'wrappedAek']);
+        expect((await phone.devices()).map(d => `${d.name} · ${d.platform}`).sort()).toEqual(['My laptop · Laptop OS', 'My phone · Phone OS']);
+    });
+
+    it('keeps a device\'s sealed name and the time it joined when it saves its key again without a name', async () => {
+        const dropbox = new FakeDropbox();
+        const phone = device(dropbox);
+        const { mnemonic } = await phone.setup(PASSPHRASE, { name: 'phone' });
+        const path = `${FOLDER}/circle/devices/${await phone.deviceId()}.json`;
+        const before = JSON.parse(text(dropbox.read(path))) as { sealedMeta: unknown; registeredAt: string };
+
+        await phone.recover(mnemonic, 'a new passphrase');
+
+        const after = JSON.parse(text(dropbox.read(path))) as { sealedMeta: unknown; registeredAt: string };
+        expect(after.sealedMeta).toEqual(before.sealedMeta);
+        expect(after.registeredAt).toBe(before.registeredAt);
+        expect((await phone.devices()).map(d => d.name)).toEqual(['phone']);
     });
 
     it('revokes a device: its file goes, and the circle no longer lists it', async () => {
@@ -201,7 +241,7 @@ describe('DropboxCircleTransport', () => {
         await transport(dropbox).authorizeJoin(challengeId, SEALED, SEALED);
 
         expect(await laptop.getJoinStatus(challengeId)).toEqual({ status: 'expired' });
-        const save = laptop.saveWrappedAek(request.deviceId, { wrappedKey: 'AA==', salt: 'AA==' }, {}, challengeId);
+        const save = laptop.saveWrappedAek(request.deviceId, { wrappedKey: 'AA==', salt: 'AA==' }, undefined, challengeId);
         expect(await statusOf(save)).toEqual({ status: 410, code: 'join_expired' });
     });
 
@@ -212,7 +252,7 @@ describe('DropboxCircleTransport', () => {
         const { challengeId } = await laptop.createJoin(newRequest());
         await transport(dropbox).authorizeJoin(challengeId, SEALED, SEALED);
 
-        const save = laptop.saveWrappedAek(crypto.randomUUID(), { wrappedKey: 'AA==', salt: 'AA==' }, {}, challengeId);
+        const save = laptop.saveWrappedAek(crypto.randomUUID(), { wrappedKey: 'AA==', salt: 'AA==' }, undefined, challengeId);
 
         expect(await statusOf(save)).toEqual({ status: 403, code: 'join_mismatch' });
     });
@@ -247,7 +287,7 @@ describe('DropboxCircleTransport', () => {
         const request = { deviceId: crypto.randomUUID(), ephemeralPublicKey: {}, createdAt: new Date().toISOString() };
         const { challengeId } = await laptop.createJoin(request);
 
-        const save = laptop.saveWrappedAek(request.deviceId, { wrappedKey: 'AA==', salt: 'AA==' }, {}, challengeId);
+        const save = laptop.saveWrappedAek(request.deviceId, { wrappedKey: 'AA==', salt: 'AA==' }, undefined, challengeId);
 
         expect(await statusOf(save)).toEqual({ status: 409, code: 'join_not_authorized' });
         expect(await laptop.getWrappedAek(request.deviceId)).toBeUndefined();

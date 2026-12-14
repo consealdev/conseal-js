@@ -66,7 +66,6 @@ export interface JoinRequest
      * against `serverReceivedAt`, the time the backend first received the request.
      */
     createdAt: string;
-    deviceMeta?: { name?: string; platform?: string };
 }
 
 /** AEK sealed for a specific device's ephemeral public key via ECDH. */
@@ -186,10 +185,12 @@ export async function initCircle(
  * The verification code covers the commitment and the ephemeral public key.
  * Display it prominently: the user must confirm it matches the code on the
  * authorizing device before finalizing.
+ *
+ * The request carries no name: whoever relays it could write any name there,
+ * and could read one. Once the device holds the AEK it can seal its name under it.
  */
 export async function createJoinRequest(
-    aekCommitment: ArrayBuffer | Uint8Array,
-    deviceMeta?: { name?: string; platform?: string }
+    aekCommitment: ArrayBuffer | Uint8Array
 ): Promise<{
     request: JoinRequest;
     ephemeralPrivateKey: CryptoKey;
@@ -205,7 +206,6 @@ export async function createJoinRequest(
         deviceId,
         ephemeralPublicKey,
         createdAt: new Date().toISOString(),
-        ...(deviceMeta ? { deviceMeta } : {}),
     };
     return { request, ephemeralPrivateKey: privateKey, verificationCode };
 }
