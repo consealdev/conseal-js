@@ -360,7 +360,8 @@ export class CircleClient
      * The join requests waiting for approval, each with the code to compare with the joining device. The codes cover
      * this device's own commitment, never one the server supplies, so a joining device given another key's commitment
      * shows a code that differs. Throws `LockedError` on a device that hasn't unlocked since it began keeping its
-     * commitment.
+     * commitment, and as the other calls only a member makes, `DeviceNotRegisteredError` on a device with no id. A
+     * server answers a device its circle no longer has with `403 device_revoked` or `403 unknown_device`.
      */
     public async pendingJoins(): Promise<PendingJoin[]>
     {
@@ -384,6 +385,8 @@ export class CircleClient
      * Call it only after the user has confirmed that `join.verificationCode` matches the code on the joining
      * device, and pass `codeConfirmed: true` to say so. That comparison is the ceremony's defence against a
      * substituted key: approving without it hands the AEK to whoever posted the request.
+     *
+     * Names this device to the server, as `pendingJoins` does.
      */
     public async approveJoin(join: PendingJoin, passphrase: string, codeConfirmed: true): Promise<void>
     {
@@ -411,6 +414,7 @@ export class CircleClient
         await this._transport.authorizeJoin(join.challengeId, encoded, passphraseCheck, await this._callerId());
     }
 
+    /** Denies a join request. Names this device to the server, as `pendingJoins` does. */
     public async denyJoin(challengeId: string): Promise<void>
     {
         return this._transport.denyJoin(challengeId, await this._callerId());
@@ -419,7 +423,7 @@ export class CircleClient
     /**
      * The circle's devices, this one marked `current`, each with its name and platform opened with the AEK. A device
      * whose name doesn't open, as one written without the AEK, has neither. Throws `LockedError` until the device is
-     * unlocked.
+     * unlocked. Names this device to the server, as `pendingJoins` does.
      */
     public async devices(): Promise<CircleDevice[]>
     {
@@ -435,8 +439,8 @@ export class CircleClient
     }
 
     /**
-     * Revokes a device: it stops syncing. It keeps the AEK it already holds, so revoking isn't the same as taking
-     * the key back.
+     * Revokes a device: a server refuses it from then on, so it stops syncing. It keeps the AEK it already holds, so
+     * revoking isn't the same as taking the key back. Names this device to the server, as `pendingJoins` does.
      */
     public async revokeDevice(deviceId: string): Promise<void>
     {
