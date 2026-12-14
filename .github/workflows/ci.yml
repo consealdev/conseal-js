@@ -11,6 +11,7 @@ jobs:
   unit:
     name: Unit tests
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
 
@@ -25,9 +26,35 @@ jobs:
       - run: npm test
       - run: npm run build
 
+  playwright:
+    name: Playwright version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: package-lock.json
+          sparse-checkout-cone-mode: false
+
+      - id: version
+        run: echo "version=$(jq -r '.packages["node_modules/playwright"].version' package-lock.json)" >> "$GITHUB_OUTPUT"
+
   browser:
     name: Browser tests
+    needs: playwright
+    # Run even when the version job fails: its image name is then wrong and the job fails, where a skip would count as
+    # a pass of this required check.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Playwright's image holds the browsers and the system packages they need, so the job takes none from Ubuntu's
+    # mirror, which at times sends them at 60 kB/s. It must be the version of the playwright package, or the browsers
+    # aren't found, so the job before reads that from package-lock.json.
+    container:
+      image: mcr.microsoft.com/playwright:v${{ needs.playwright.outputs.version }}-noble
+      options: --user 1001
     steps:
       - uses: actions/checkout@v5
 
@@ -37,18 +64,4 @@ jobs:
           cache: npm
 
       - run: npm ci
-
-      - name: Cache Playwright browsers
-        uses: actions/cache@v5
-        id: playwright-cache
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ hashFiles('package-lock.json') }}
-
-      - run: npx playwright install --with-deps chromium firefox webkit
-        if: steps.playwright-cache.outputs.cache-hit != 'true'
-
-      - run: npx playwright install-deps chromium firefox webkit
-        if: steps.playwright-cache.outputs.cache-hit == 'true'
-
       - run: npm run test:browser
