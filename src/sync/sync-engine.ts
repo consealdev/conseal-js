@@ -17,6 +17,7 @@ import {
     DeviceNotRegisteredError,
     ImmutableRecordError,
     InvalidRecordError,
+    isDeviceOutOfCircle,
     KeyringError,
     SyncConfigError,
     SyncError,
@@ -950,14 +951,12 @@ function isLostKeyring(record: LocalRecord | undefined): record is LocalRecord &
 
 /**
  * Whether an error ends the whole sync, for the app to act on rather than a collection to try again: no signed-in user,
- * or a device the server doesn't take. A `403` counts only with the contract's codes, since object storage answers a
- * blob URL that expired with a `403` of its own.
+ * or a device the server doesn't take.
  */
 function endsSync(error: unknown): boolean
 {
-    if (error instanceof DeviceNotRegisteredError) return true;
-    if (!(error instanceof SyncTransportError)) return false;
-    return error.status === 401 || (error.status === 403 && (error.code === 'device_revoked' || error.code === 'unknown_device'));
+    if (error instanceof DeviceNotRegisteredError || isDeviceOutOfCircle(error)) return true;
+    return error instanceof SyncTransportError && error.status === 401;
 }
 
 function isInvalidCursor(error: unknown): boolean

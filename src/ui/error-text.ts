@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 
-import { SyncTransportError } from '../sync/errors.js';
+import { isDeviceOutOfCircle, SyncTransportError } from '../sync/errors.js';
 
 /**
  * What to tell the user about a failure a component doesn't name itself: signed out, removed from the circle, too
@@ -9,13 +9,10 @@ import { SyncTransportError } from '../sync/errors.js';
  */
 export function errorText(error: unknown, fallback: string): string
 {
+    if (isDeviceOutOfCircle(error)) return 'This device was removed from your circle. Join again or recover it.';
     if (error instanceof SyncTransportError)
     {
         if (error.status === 401) return 'You\'re signed out. Sign in again, then try once more.';
-        if (error.status === 403 && (error.code === 'device_revoked' || error.code === 'unknown_device'))
-        {
-            return 'This device was removed from your circle. Join again or recover it.';
-        }
         if (error.status === 429) return 'Too many tries. Wait a minute, then try again.';
         if (error.status >= 500) return 'The server had a problem. Try again in a moment.';
         return fallback;

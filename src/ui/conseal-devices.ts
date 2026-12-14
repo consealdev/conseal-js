@@ -4,7 +4,7 @@ import { css, html, nothing, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import type { CircleClient, CircleDevice } from '../sync/circle-client.js';
-import { LockedError } from '../sync/errors.js';
+import { isDeviceOutOfCircle, LockedError } from '../sync/errors.js';
 import { CircleElement } from './ceremony-element.js';
 import { ceremonyStyles } from './ceremony-styles.js';
 import { errorText, isServerCode } from './error-text.js';
@@ -68,6 +68,8 @@ export class ConsealDevices extends CircleElement
             }
             else
             {
+                // A device out of the circle shows none: the list it had is no longer its to manage.
+                if (isDeviceOutOfCircle(error)) this._devices = [];
                 this._error = errorText(error, 'The devices couldn\'t be loaded. Try again.');
             }
         }

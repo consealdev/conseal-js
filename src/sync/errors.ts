@@ -108,3 +108,13 @@ export class SyncTransportError extends SyncError
         this.retryAfter = options.retryAfter;
     }
 }
+
+/**
+ * Whether the server refused this device as out of the circle: revoked, or not in it. Only these two codes count, since
+ * object storage answers a blob URL that expired with a `403` of its own.
+ */
+export function isDeviceOutOfCircle(error: unknown): boolean
+{
+    return error instanceof SyncTransportError && error.status === 403
+        && (error.code === 'device_revoked' || error.code === 'unknown_device');
+}

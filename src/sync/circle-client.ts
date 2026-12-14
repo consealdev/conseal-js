@@ -439,8 +439,9 @@ export class CircleClient
     }
 
     /**
-     * Revokes a device: a server refuses it from then on, so it stops syncing. It keeps the AEK it already holds, so
-     * revoking isn't the same as taking the key back. Names this device to the server, as `pendingJoins` does.
+     * Revokes a device: a server refuses it from then on, so a device that follows the contract stops syncing. It keeps
+     * the AEK it already holds, so revoking isn't the same as taking the key back. Names this device to the server, as
+     * `pendingJoins` does.
      */
     public async revokeDevice(deviceId: string): Promise<void>
     {

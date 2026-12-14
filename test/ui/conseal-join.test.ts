@@ -154,6 +154,17 @@ describe('<conseal-join> with <conseal-approve-join>', () => {
         await waitUntil(() => textOf(element).includes('That request expired'), 'No expiry message.');
     });
 
+    it('tells a laptop that was removed so, and shows it no request', async () => {
+        const { server, laptop } = await phoneAsking();
+        const element = await approver(laptop);
+        server.devices.get((await laptop.deviceId())!)!.revoked = true;
+
+        await element.reload();
+
+        expect(textOf(element)).to.include('This device was removed from your circle. Join again or recover it.');
+        expect(textOf(element)).not.to.include('A new device wants to join');
+    });
+
     it('finds a request that arrives later when the laptop checks again', async () => {
         const server = new FakeCircleServer();
         const laptop = device(server);

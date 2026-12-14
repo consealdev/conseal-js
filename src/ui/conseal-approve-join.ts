@@ -3,7 +3,7 @@
 import { html, nothing, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import type { CircleClient, PendingJoin } from '../sync/circle-client.js';
-import { JoinExpiredError, WrongPassphraseError } from '../sync/errors.js';
+import { isDeviceOutOfCircle, JoinExpiredError, WrongPassphraseError } from '../sync/errors.js';
 import { CircleElement } from './ceremony-element.js';
 import { errorText, isServerCode } from './error-text.js';
 
@@ -45,6 +45,8 @@ export class ConsealApproveJoin extends CircleElement
         }
         catch (error)
         {
+            // A device out of the circle shows none: the requests it had are no longer its to answer.
+            if (isDeviceOutOfCircle(error)) this._joins = [];
             this._error = errorText(error, 'The requests couldn\'t be loaded. Try again.');
         }
         finally

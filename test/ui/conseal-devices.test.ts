@@ -72,24 +72,18 @@ describe('<conseal-devices>', () => {
         expect(textOf(list)).to.include('Unlock the circle on this device to see its devices.');
     });
 
-    it('tells a device that was removed so, rather than to try again', async () => {
+    it.each([
+        ['revoked', (server: FakeCircleServer, id: string) => { server.devices.get(id)!.revoked = true; }],
+        ['no longer on the server', (server: FakeCircleServer, id: string) => { server.devices.delete(id); }],
+    ])('tells a device that is %s it was removed, rather than to try again', async (_case, remove) => {
         const { server, laptop, list } = await laptopAndTablet();
-        const laptopId = await laptop.deviceId();
-        for (const device of server.devices.values()) if (device.deviceId === laptopId) device.revoked = true;
+        remove(server, (await laptop.deviceId())!);
 
         await list.reload();
 
         expect(textOf(list)).to.include('This device was removed from your circle. Join again or recover it.');
         expect(textOf(list)).not.to.include('Try again.');
-    });
-
-    it('tells a device the server no longer has the same', async () => {
-        const { server, laptop, list } = await laptopAndTablet();
-        server.devices.delete(await laptop.deviceId() ?? '');
-
-        await list.reload();
-
-        expect(textOf(list)).to.include('This device was removed from your circle. Join again or recover it.');
+        expect(findAll(list, '.device')).to.have.length(0);
     });
 
     it('says so when the server refuses to remove the last device', async () => {
