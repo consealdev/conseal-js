@@ -36,6 +36,7 @@ import {
 import { mergePolicyTable, resolveMergePolicy, takeRemote, type MergePolicy, type MergePolicyFactory } from './merge-policy.js';
 import { openRecord, sealRecord } from './record-envelope.js';
 import type { LocalRecord, PendingBlob, RecordStore, RejectionCode } from './record-store.js';
+import { RECORDS_AT_REST_PURPOSE, SealedRecordStore } from './sealed-store.js';
 import type { CollectionLimits, PushItem, PushResult, SyncConfig, SyncPage, SyncRecord, SyncTransport } from './sync-transport.js';
 import { isPlainObject, jsonEqual, withLocalOnly, withoutLocalOnly } from './values.js';
 import { readZipEntry } from './zip.js';
@@ -46,11 +47,26 @@ const MAX_PUSH_ROUNDS = 3;
 /** How many times a write to one record is tried again when the record changed between reading and writing. */
 const MAX_WRITE_ATTEMPTS = 10;
 
+/** How many records `list` reads from the store at a time. */
+const LIST_PAGE = 200;
+
 /** Where the engine gets the AEK. `CircleClient` is one. */
 export interface Keyring
 {
     /** The AEK, or a throw when the device is locked. */
     aek(): Promise<CryptoKey>;
+
+    /**
+     * A key derived from the AEK for `purpose`, with no passphrase, or a throw when the device is locked. `sealAtRest`
+     * seals the stored records under one.
+     */
+    deriveKey?(purpose: string): Promise<CryptoKey>;
+
+    /**
+     * Whether the keyring holds the unlocked AEK in memory only, never in storage. `sealAtRest` needs it: a key kept
+     * on the device beside the records it seals would keep nothing from someone who reads the device's storage.
+     */
+    readonly aekInMemory?: boolean;
 }
 
 export interface SyncEngineOptions<Values extends Record<string, object>>
@@ -61,6 +77,32 @@ export interface SyncEngineOptions<Values extends Record<string, object>>
     keyring: Keyring;
     /** Merge policies the registry names, by name, beyond the built-in `lastWriteWins`. */
     mergePolicies?: Readonly<Record<string, MergePolicyFactory>> | undefined;
+    /**
+     * Keeps every record sealed in `store`, so the store never holds a plaintext value. Each record's whole value, a
+     * collection's local-only fields included, is sealed under a key derived from the AEK, and the engine opens it into
+     * memory only while the keyring is unlocked: a locked engine reads and writes no record, and throws what the keyring
+     * throws. The server's copy and the store's are sealed apart, under keys of their own.
+     *
+     * It needs a keyring that holds the AEK in memory only (`aekInMemory`, as `CircleClient` has it), since a key kept in
+     * storage would sit beside the records it seals. Without one, the constructor throws `SyncConfigError`.
+     *
+     * The store keeps the rest as it is: ids, server versions, pending marks and `rev`. A store that reads inside a
+     * value, such as an index on one of its fields, finds the sealed value there: sort and search after `list`.
+     */
+    sealAtRest?: boolean | undefined;
+}
+
+/** A record as this device holds it, opened: its value and where it stands with the server. */
+export interface StoredRecord<V>
+{
+    id: string;
+    value: V;
+    /** The server version this copy builds on; undefined when the server has never held it. */
+    version: string | undefined;
+    /** Whether the value has a change the server doesn't have yet. */
+    pending: boolean;
+    /** Set when the engine stopped retrying the pending change. */
+    rejected: RejectionCode | undefined;
 }
 
 /** What a sync did to this device's records, as it happens. */
@@ -147,7 +189,10 @@ export class SyncEngine<Values extends Record<string, object>>
     private _config: SyncConfig | undefined;
     private _running: Promise<SyncReport> | undefined;
 
-    /** @throws SyncConfigError when the registry isn't valid or names a merge policy that isn't registered. */
+    /**
+     * @throws SyncConfigError when the registry isn't valid or names a merge policy that isn't registered, or when
+     * `sealAtRest` is set and the keyring doesn't hold the AEK in memory only.
+     */
     constructor(options: SyncEngineOptions<Values>)
     {
         validateCollections(options.collections);
@@ -159,7 +204,7 @@ export class SyncEngine<Values extends Record<string, object>>
             localOnly: definition.localOnly ?? [],
         }]));
         this._transport = options.transport;
-        this._store = options.store;
+        this._store = options.sealAtRest ? this._sealedStore(options) : options.store;
         this._keyring = options.keyring;
     }
 
@@ -168,6 +213,30 @@ export class SyncEngine<Values extends Record<string, object>>
     {
         const record = await this._store.get(this._collection(collection).name, id);
         return record?.value as Values[K] | undefined;
+    }
+
+    /**
+     * Every record on this device that isn't deleted, opened, in id order, with where each stands with the server. It
+     * reads the whole collection: for an app that keeps the records in memory while it is unlocked, and sorts or
+     * searches them there. With `sealAtRest` it throws what the keyring throws when the device is locked.
+     *
+     * @throws UnreadableRecordError when a stored record doesn't open.
+     */
+    public async list<K extends keyof Values & string>(collection: K): Promise<StoredRecord<Values[K]>[]>
+    {
+        const c = this._collection(collection);
+        const records: StoredRecord<Values[K]>[] = [];
+        let after: string | undefined;
+        while (true)
+        {
+            const page = await this._store.list(c.name, after, LIST_PAGE);
+            for (const { id, value, version, pending, rejected } of page)
+            {
+                if (value !== undefined) records.push({ id, value: value as Values[K], version, pending, rejected });
+            }
+            if (page.length < LIST_PAGE) return records;
+            after = page.at(-1)?.id;
+        }
     }
 
     /**
@@ -903,6 +972,22 @@ export class SyncEngine<Values extends Record<string, object>>
             if (await this._store.put(c.name, id, record, current?.rev)) return { before: current, after: record };
         }
         throw new SyncError(`Record ${id} kept changing while the engine wrote it.`);
+    }
+
+    /** The app's store with its values sealed, for `sealAtRest`. */
+    private _sealedStore(options: SyncEngineOptions<Values>): RecordStore
+    {
+        const { keyring } = options;
+        if (keyring.aekInMemory !== true || typeof keyring.deriveKey !== 'function')
+        {
+            throw new SyncConfigError(
+                'sealAtRest needs a keyring that holds the AEK in memory only, such as a CircleClient with aekInMemory: '
+                + 'a key kept in storage would sit beside the records it seals.',
+            );
+        }
+        const deriveKey = keyring.deriveKey.bind(keyring);
+        const idOf = (name: string): string => (name === KEYRING.name ? KEYRING.definition.id : this._collection(name).definition.id);
+        return new SealedRecordStore(options.store, () => deriveKey(RECORDS_AT_REST_PURPOSE), idOf);
     }
 
     private _collection(name: string): Collection
