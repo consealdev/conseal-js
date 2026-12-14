@@ -4,6 +4,7 @@ import { toBase64Url } from '../../core/index.js';
 import { SyncProtocolError, SyncTransportError } from '../../sync/errors.js';
 import type { FetchFunction } from '../../sync/fetch-client.js';
 import { isRecord, type DropboxTokenSource } from './dropbox-client.js';
+import { fetchWithin } from './time-limit.js';
 
 const AUTHORIZE_URL = 'https://www.dropbox.com/oauth2/authorize';
 const TOKEN_URL = 'https://api.dropboxapi.com/oauth2/token';
@@ -126,6 +127,7 @@ export async function startDropboxSignIn(app: DropboxApp, options: DropboxSignIn
  *
  * @throws DropboxSignInError when the user declined, the return isn't this tab's sign-in, or Dropbox didn't exchange
  * the code.
+ * @throws DOMException named `TimeoutError` when Dropbox doesn't answer within a minute.
  * @throws TypeError when there is no `sessionStorage` and no `storage` is given.
  */
 export async function finishDropboxSignIn(app: DropboxApp, returnUrl: string | URL, options: DropboxSignInOptions = {}): Promise<DropboxTokens>
@@ -164,6 +166,7 @@ export async function finishDropboxSignIn(app: DropboxApp, returnUrl: string | U
  * the user disconnected the app, and has to sign in again. Any other answer that isn't a success throws it with
  * Dropbox's status.
  * @throws SyncProtocolError when Dropbox's answer carries no access token.
+ * @throws DOMException named `TimeoutError` when Dropbox doesn't answer within a minute.
  */
 export async function refreshDropboxTokens(appKey: string, tokens: DropboxTokens, options: { fetch?: FetchFunction | undefined } = {}): Promise<DropboxTokens>
 {
@@ -219,10 +222,11 @@ export function dropboxTokenSource(options: DropboxTokenSourceOptions): DropboxT
  * tokens either way. Removing the app from the user's connected apps in Dropbox ends every device's sign-in instead.
  *
  * @throws SyncTransportError for an answer that isn't a success, with Dropbox's status.
+ * @throws DOMException named `TimeoutError` when Dropbox doesn't answer within a minute.
  */
 export async function revokeDropboxToken(accessToken: string, options: { fetch?: FetchFunction | undefined } = {}): Promise<void>
 {
-    const response = await fetchOf(options.fetch)(REVOKE_URL, { method: 'POST', headers: { Authorization: `Bearer ${accessToken}` } });
+    const response = await fetchWithin(fetchOf(options.fetch), REVOKE_URL, { method: 'POST', headers: { Authorization: `Bearer ${accessToken}` } }, 'auth/token/revoke');
     if (!response.ok) throw new SyncTransportError(response.status, { message: `Dropbox answered the token revoke with ${response.status}.` });
 }
 
@@ -256,7 +260,7 @@ function takePending(storage: SignInStorage): PendingSignIn | undefined
 /** A form body is a CORS simple request, so the token endpoint is called without a preflight. */
 function postToken(fetch: FetchFunction | undefined, params: Record<string, string>): Promise<Response>
 {
-    return fetchOf(fetch)(TOKEN_URL, { method: 'POST', body: new URLSearchParams(params) });
+    return fetchWithin(fetchOf(fetch), TOKEN_URL, { method: 'POST', body: new URLSearchParams(params) }, 'oauth2/token');
 }
 
 /** The token endpoint's answer as tokens, or undefined when it has none. A refresh keeps the refresh token it had. */

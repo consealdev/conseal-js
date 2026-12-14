@@ -3,6 +3,7 @@
 import { toArrayBuffer } from '../../sync/encoding.js';
 import { SyncProtocolError, SyncTransportError } from '../../sync/errors.js';
 import type { FetchFunction } from '../../sync/fetch-client.js';
+import { fetchWithin } from './time-limit.js';
 
 const API_BASE = 'https://api.dropboxapi.com/2/';
 const CONTENT_BASE = 'https://content.dropboxapi.com/2/';
@@ -70,7 +71,8 @@ interface ApiError
  *
  * Every answer that isn't a success comes out as `SyncTransportError` with Dropbox's status: a `409` with Dropbox's
  * `error_summary` as its `code`, any other with the error's tag. A token Dropbox refuses as expired is asked for again
- * once, and a rate limit is waited out a few times. A network failure comes through as `fetch` threw it.
+ * once, and a rate limit is waited out a few times. A network failure comes through as `fetch` threw it, and a call
+ * that runs out of time, the long poll aside, as a `TimeoutError` (`fetchWithin`).
  */
 export class DropboxClient
 {
@@ -87,11 +89,11 @@ export class DropboxClient
     /** POSTs to an RPC endpoint with `args` as JSON, and returns the answer's JSON, unchecked. */
     public async rpc(endpoint: string, args: unknown): Promise<unknown>
     {
-        const response = await this._authorized(token => this._fetch(API_BASE + endpoint, {
+        const response = await this._authorized(token => fetchWithin(this._fetch, API_BASE + endpoint, {
             method: 'POST',
             headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
             body: JSON.stringify(args),
-        }));
+        }, endpoint));
         return parseJson(endpoint, await response.text());
     }
 
@@ -100,7 +102,7 @@ export class DropboxClient
     {
         // `strict_conflict` makes an update over a file deleted since its version a conflict, never a new file.
         const args = { path, mode, autorename: false, mute: true, strict_conflict: true };
-        const response = await this._authorized(token => this._fetch(`${CONTENT_BASE}files/upload`, {
+        const response = await this._authorized(token => fetchWithin(this._fetch, `${CONTENT_BASE}files/upload`, {
             method: 'POST',
             headers: {
                 Authorization: `Bearer ${token}`,
@@ -108,7 +110,7 @@ export class DropboxClient
                 'Dropbox-API-Arg': asciiJson(args),
             },
             body: toArrayBuffer(bytes),
-        }));
+        }, 'files/upload', bytes.byteLength));
         return fileOf(parseJson('files/upload', await response.text()), 'files/upload');
     }
 
@@ -121,10 +123,10 @@ export class DropboxClient
         let response: Response;
         try
         {
-            response = await this._authorized(token => this._fetch(`${CONTENT_BASE}files/download`, {
+            response = await this._authorized(token => fetchWithin(this._fetch, `${CONTENT_BASE}files/download`, {
                 method: 'POST',
                 headers: { Authorization: `Bearer ${token}`, 'Dropbox-API-Arg': asciiJson({ path }) },
-            }));
+            }, 'files/download'));
         }
         catch (error)
         {
