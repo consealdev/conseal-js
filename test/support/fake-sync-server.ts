@@ -6,7 +6,7 @@ import type { PushItem, PushResult, SyncConfig, SyncPage, SyncRecord, SyncTransp
 export interface FakeSyncServerOptions
 {
     /**
-     * The app's collections. The server accepts `keyring` too, as the contract has it. A collection has blobs when it
+     * The app's collections. The server accepts `_keyring` too, as the contract has it. A collection has blobs when it
      * sets `maxBlobBytes`.
      */
     collections: { id: string; maxRecordBytes?: number; maxBlobBytes?: number }[];

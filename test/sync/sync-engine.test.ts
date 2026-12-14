@@ -408,7 +408,7 @@ describe('SyncEngine', () => {
 
         const report = await phone.sync();
 
-        expect(report.failed.map(failure => failure.collection)).toEqual(['keyring', 'notes', 'lists', 'plays', 'drafts']);
+        expect(report.failed.map(failure => failure.collection)).toEqual(['_keyring', 'notes', 'lists', 'plays', 'drafts']);
         expect(report.failed.every(failure => failure.error === offline)).toBe(true);
     });
 

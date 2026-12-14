@@ -13,7 +13,7 @@ const NOTES = '7f3a9c21';
 
 const CONFIG: SyncConfig = {
     collections: [
-        { id: 'keyring', maxRecordBytes: 202_752, maxBlobBytes: null },
+        { id: '_keyring', maxRecordBytes: 202_752, maxBlobBytes: null },
         { id: NOTES, maxRecordBytes: 202_752, maxBlobBytes: null },
     ],
     maxBatchItems: 100,
@@ -222,7 +222,7 @@ describe('SyncEngine on FetchSyncTransport', () => {
 
         const report = await sync.sync();
 
-        expect(report.failed.map(failure => failure.collection)).toEqual(['keyring', 'notes']);
+        expect(report.failed.map(failure => failure.collection)).toEqual(['_keyring', 'notes']);
         for (const { error } of report.failed)
         {
             expect(error).toBeInstanceOf(SyncTransportError);

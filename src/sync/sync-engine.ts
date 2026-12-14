@@ -79,7 +79,7 @@ export interface SyncReport
     /** Pushes the server answered with a conflict, merged and pushed again. */
     merged: number;
     /**
-     * The collections that didn't finish, and why. They pick up where they stopped on the next sync. `keyring` is the
+     * The collections that didn't finish, and why. They pick up where they stopped on the next sync. `_keyring` is the
      * engine's own, which carries the user's identity.
      */
     failed: { collection: string; error: unknown }[];
@@ -290,14 +290,16 @@ export class SyncEngine<Values extends Record<string, object>>
      * The user's identity: an ECDH key pair that messages to the user are sealed to, with conseal's `sealMessage` and
      * `unsealMessage`, and an ECDSA key pair that signs as the user. Every device in the circle holds the same pairs:
      * they travel in the keyring, which every sync pulls, and the first sync that finds none on the server creates.
-     * A device that joins the circle, or recovers it from the mnemonic, gets them on its first sync. The private keys
-     * can't be exported.
+     * A device that joins the circle, or recovers it from the mnemonic, gets them on its first sync. A device that
+     * holds the keyring writes it back when the server no longer has it, as when its file was deleted from the user's
+     * Dropbox. The private keys can't be exported.
      *
      * When this device doesn't hold the keyring yet, it syncs first. It never hands out key pairs the server hasn't
      * taken: when two devices create the keyring at once, the one whose push conflicts takes the other's.
      *
      * @throws KeyringError when the keyring still isn't on this device after that sync: the sync didn't finish, or the
-     * server's keyring doesn't open under this circle's AEK.
+     * server's keyring doesn't open under this circle's AEK. Once that keyring is gone from the server, as when its
+     * file is deleted, the next sync sends this device's.
      * @throws whatever `sync` throws.
      */
     public async identity(): Promise<Identity>
@@ -492,25 +494,41 @@ export class SyncEngine<Values extends Record<string, object>>
     }
 
     /**
-     * Syncs the keyring, and creates it when neither this device nor the server holds one. The new keyring goes up
-     * with no base version, so when another device's got there first, the push conflicts and this device takes that
-     * one in place of its own.
+     * Syncs the keyring, creates it when this device holds none after the pull, and writes it back when only this
+     * device holds it. It is pulled from the start every time, not from its cursor, so a keyring the server lost, as
+     * a file deleted from the user's Dropbox, shows however long ago that was. The keyring's collection holds the
+     * keyring alone, so a pull that brings nothing means the server has none. A new keyring, or one written back,
+     * goes up with no base version, so when another device's got there first, the push conflicts and this device
+     * takes that one in place of its own. A server keyring that doesn't open stays: a new one conflicts with it, and
+     * stops as `unreadable_conflict`.
      */
     private async _syncKeyring(aek: CryptoKey, limits: CollectionLimits, config: SyncConfig): Promise<void>
     {
         await this._push(KEYRING, aek, limits, config.maxBatchItems);
-        await this._pull(KEYRING, aek, config.maxPageItems);
-        if (await this._store.get(KEYRING.name, KEYRING_RECORD_ID) !== undefined) return;
+        const listed = await this._pull(KEYRING, aek, config.maxPageItems, true);
 
-        const value = await newKeyring();
-        await this._write(KEYRING, KEYRING_RECORD_ID, current => current ?? {
-            id: KEYRING_RECORD_ID,
-            value,
-            version: undefined,
-            schemaVersion: KEYRING_SCHEMA_VERSION,
-            pending: true,
-            rejected: undefined,
-        });
+        const held = await this._store.get(KEYRING.name, KEYRING_RECORD_ID);
+        if (held === undefined)
+        {
+            const value = await newKeyring();
+            await this._write(KEYRING, KEYRING_RECORD_ID, current => current ?? {
+                id: KEYRING_RECORD_ID,
+                value,
+                version: undefined,
+                schemaVersion: KEYRING_SCHEMA_VERSION,
+                pending: true,
+                rejected: undefined,
+            });
+        }
+        else
+        {
+            // On the server, on its way there, or refused for what it holds: the push above sent what it could.
+            if (listed > 0 || !isLostKeyring(held)) return;
+            // The keyring its version names, or the one that refused it, is no longer on the server.
+            await this._write(KEYRING, KEYRING_RECORD_ID, current => (
+                isLostKeyring(current) ? { ...current, version: undefined, pending: true, rejected: undefined } : current
+            ));
+        }
         await this._push(KEYRING, aek, limits, config.maxBatchItems);
     }
 
@@ -733,10 +751,13 @@ export class SyncEngine<Values extends Record<string, object>>
         if (before !== after) this._emit({ type: 'rejected', collection: c.name, id: record.id, code });
     }
 
-    /** Pulls every page written since the collection's cursor. Returns how many records came. */
-    private async _pull(c: Collection, aek: CryptoKey, maxPageItems: number): Promise<number>
+    /**
+     * Pulls every page written since the collection's cursor, or with `fromStart` every page there is, which leaves
+     * the cursor as it was. Returns how many records came.
+     */
+    private async _pull(c: Collection, aek: CryptoKey, maxPageItems: number, fromStart = false): Promise<number>
     {
-        let cursor = await this._store.getCursor(c.name);
+        let cursor = fromStart ? undefined : await this._store.getCursor(c.name);
         let pulled = 0;
         while (true)
         {
@@ -750,7 +771,7 @@ export class SyncEngine<Values extends Record<string, object>>
                 if (cursor === undefined || !isInvalidCursor(error)) throw error;
                 // The server can't resume from this cursor: start again from the beginning, which merges idempotently.
                 cursor = undefined;
-                await this._store.setCursor(c.name, undefined);
+                if (!fromStart) await this._store.setCursor(c.name, undefined);
                 continue;
             }
 
@@ -759,7 +780,7 @@ export class SyncEngine<Values extends Record<string, object>>
                 await this._pullItem(c, aek, item);
             }
             pulled += page.items.length;
-            await this._store.setCursor(c.name, page.cursor);
+            if (!fromStart) await this._store.setCursor(c.name, page.cursor);
 
             if (!page.hasMore) return pulled;
             if (page.items.length === 0) throw new SyncProtocolError('The server said more records wait, and sent none.');
@@ -905,6 +926,15 @@ function checkedConfig(config: SyncConfig): SyncConfig
 function isSettled(record: LocalRecord | undefined): record is LocalRecord & { value: object }
 {
     return record !== undefined && record.value !== undefined && !record.pending;
+}
+
+/**
+ * A keyring this device holds that goes up again once the server has no keyring: one the server took, or one refused
+ * because the server's didn't open under the AEK.
+ */
+function isLostKeyring(record: LocalRecord | undefined): record is LocalRecord & { value: object }
+{
+    return isSettled(record) || (record?.value !== undefined && record.rejected === 'unreadable_conflict');
 }
 
 function isInvalidCursor(error: unknown): boolean

@@ -5,6 +5,7 @@ import { dropboxTokenSource, type DropboxTokens } from '../../../src/cloud/dropb
 import type { BlobRef } from '../../../src/sync/blob-envelope.js';
 import { defineCollections, newRecordId } from '../../../src/sync/collections.js';
 import { SyncConfigError, SyncTransportError } from '../../../src/sync/errors.js';
+import { KEYRING_COLLECTION, KEYRING_RECORD_ID } from '../../../src/sync/identity.js';
 import type { MergePolicyFactory } from '../../../src/sync/merge-policy.js';
 import { MemoryRecordStore } from '../../../src/sync/record-store.js';
 import { SyncEngine, type SyncEvent } from '../../../src/sync/sync-engine.js';
@@ -76,6 +77,12 @@ function recordPath(collectionId: string, id: string): string
 async function until(ready: () => boolean): Promise<void>
 {
     while (!ready()) await new Promise(resolve => setTimeout(resolve, 0));
+}
+
+/** A key pair's public key, to tell identities apart. */
+async function publicKeyJwk(pair: CryptoKeyPair): Promise<JsonWebKey>
+{
+    return crypto.subtle.exportKey('jwk', pair.publicKey);
 }
 
 function text(bytes: Uint8Array | undefined): string
@@ -224,6 +231,26 @@ describe('DropboxSyncTransport', () => {
 
         expect(u.dropbox.read(recordPath(NOTES, id))).toBeDefined();
         expect(await laptop.get('notes', id)).toEqual({ title: 'final' });
+    });
+
+    it('writes the keyring back on the next sync once its file is deleted outside the app, its folder too', async () => {
+        const u = await user();
+        const phone = device(u);
+        await phone.sync();
+        const identity = await phone.identity();
+        const keyringFile = recordPath(KEYRING_COLLECTION, KEYRING_RECORD_ID);
+        expect(u.dropbox.files(`${FOLDER}/sync/_keyring`)).toEqual([keyringFile]);
+
+        u.dropbox.remove(keyringFile);
+        expect((await phone.sync()).failed).toEqual([]);
+        expect(u.dropbox.read(keyringFile)).toBeDefined();
+
+        u.dropbox.remove(`${FOLDER}/sync/_keyring`);
+        expect((await phone.sync()).failed).toEqual([]);
+        expect(u.dropbox.read(keyringFile)).toBeDefined();
+
+        const laptop = await device(u).identity();
+        expect(await publicKeyJwk(laptop.ecdh)).toEqual(await publicKeyJwk(identity.ecdh));
     });
 
     it('reports a file edited by hand as unreadable, and syncs the rest', async () => {
@@ -381,7 +408,7 @@ describe('DropboxSyncTransport', () => {
     it('gives the engine every collection, the keyring\'s too, with Dropbox\'s limits', async () => {
         const config = await transport(await user()).getConfig();
 
-        expect(config.collections.map(c => c.id)).toEqual(['keyring', NOTES, LISTS]);
+        expect(config.collections.map(c => c.id)).toEqual(['_keyring', NOTES, LISTS]);
         expect(config.collections.every(c => c.maxBlobBytes === 150_000_000 && c.maxRecordBytes > 100_000_000)).toBe(true);
     });
 
@@ -390,6 +417,13 @@ describe('DropboxSyncTransport', () => {
         const clashing = { a: { id: 'Notes', schemaVersion: 1 }, b: { id: 'notes', schemaVersion: 1 } };
 
         expect(() => transport(u, { collections: clashing })).toThrow(SyncConfigError);
+    });
+
+    it('refuses a collection id that starts with _, which marks the engine\'s own collections', async () => {
+        const u = await user();
+        const marked = { notes: { id: '_keyring', schemaVersion: 1 } };
+
+        expect(() => transport(u, { collections: marked })).toThrow(SyncConfigError);
     });
 
     it('refuses a folder that isn\'t \'\' or a path', async () => {

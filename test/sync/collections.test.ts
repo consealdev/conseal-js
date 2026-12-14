@@ -20,8 +20,10 @@ describe('defineCollections', () => {
         ['a fractional schemaVersion', { notes: { id: '7f3a9c21', schemaVersion: 1.5 } }],
         ['schemaVersion as a local-only field', { notes: { id: '7f3a9c21', localOnly: ['schemaVersion'], schemaVersion: 1 } }],
         ['an immutable collection with a merge policy', { notes: { id: '7f3a9c21', immutable: true, merge: { fn: 'lastWriteWins' }, schemaVersion: 1 } }],
-        ['a collection named keyring', { keyring: { id: '7f3a9c21', schemaVersion: 1 } }],
-        ['a collection with the id keyring', { notes: { id: 'keyring', schemaVersion: 1 } }],
+        ['a collection named _keyring', { _keyring: { id: '7f3a9c21', schemaVersion: 1 } }],
+        ['a collection with the id _keyring', { notes: { id: '_keyring', schemaVersion: 1 } }],
+        ['a name that starts with _, which marks the engine\'s collections', { _drafts: { id: '7f3a9c21', schemaVersion: 1 } }],
+        ['an id that starts with _, which marks the engine\'s collections', { notes: { id: '_7f3a9c21', schemaVersion: 1 } }],
     ])('refuses a registry with %s', (_, definitions) => {
         expect(() => defineCollections(definitions)).toThrow(SyncConfigError);
     });

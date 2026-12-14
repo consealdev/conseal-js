@@ -3,7 +3,7 @@
 import { isRecordId, type CollectionDefinition } from '../../sync/collections.js';
 import { SyncConfigError, SyncProtocolError, SyncTransportError } from '../../sync/errors.js';
 import type { FetchFunction } from '../../sync/fetch-client.js';
-import { KEYRING_COLLECTION } from '../../sync/identity.js';
+import { ENGINE_COLLECTION_PREFIX, KEYRING_COLLECTION } from '../../sync/identity.js';
 import type { PushItem, PushResult, SyncConfig, SyncPage, SyncRecord, SyncTransport } from '../../sync/sync-transport.js';
 import {
     checkedFolder,
@@ -74,8 +74,8 @@ export interface DropboxSyncTransportOptions extends DropboxTransportOptions
  * the current file for the engine to merge. A delete writes a tombstone in the file, and deletes the record's blobs,
  * `sync/<collectionId>/<recordId>/<blobId>`. A pull lists the collection's folder from its cursor, Dropbox's, and
  * downloads each record that changed. A file deleted from Dropbox outside the app is passed over: a device that holds
- * its record writes it again. A file that isn't a record's, such as one edited by hand, comes back as a record that
- * doesn't open, which the engine reports and passes over.
+ * its record writes it again, as `SyncEngine` does for the keyring, `sync/_keyring/`. A file that isn't a record's,
+ * such as one edited by hand, comes back as a record that doesn't open, which the engine reports and passes over.
  *
  * Every method throws `SyncTransportError` for an answer that isn't a success, with Dropbox's status: `401` when the
  * user has to sign in to Dropbox again. A network failure comes through as `fetch` threw it.
@@ -90,17 +90,17 @@ export class DropboxSyncTransport implements SyncTransport
 
     /**
      * @throws TypeError when the folder isn't one Dropbox takes.
-     * @throws SyncConfigError when a collection id isn't the contract's, or two differ only in case, which Dropbox's
-     * paths don't tell apart.
+     * @throws SyncConfigError when a collection id isn't one the contract gives an app, or two differ only in case,
+     * which Dropbox's paths don't tell apart.
      */
     constructor(options: DropboxSyncTransportOptions)
     {
         this._client = new DropboxClient(options.accessToken, options.fetch);
         this._folder = checkedFolder(options.folder);
-        const ids = [KEYRING_COLLECTION, ...Object.values(options.collections).map(c => c.id)];
+        const ids = Object.values(options.collections).map(c => c.id);
         checkCollectionIds(ids);
         this._config = {
-            collections: ids.map(id => ({ id, maxRecordBytes: MAX_RECORD_BYTES, maxBlobBytes: MAX_UPLOAD_BYTES })),
+            collections: [KEYRING_COLLECTION, ...ids].map(id => ({ id, maxRecordBytes: MAX_RECORD_BYTES, maxBlobBytes: MAX_UPLOAD_BYTES })),
             maxBatchItems: MAX_BATCH_ITEMS,
             maxPageItems: MAX_PAGE_ITEMS,
         };
@@ -305,12 +305,17 @@ export class DropboxSyncTransport implements SyncTransport
     }
 }
 
+/** Checks the app's collection ids. None can clash with the keyring's: an id that starts with `_` is refused. */
 function checkCollectionIds(ids: string[]): void
 {
     const seen = new Map<string, string>();
     for (const id of ids)
     {
         if (!COLLECTION_ID.test(id)) throw new SyncConfigError(`Collection id "${id}" isn't 1 to 64 of A-Z, a-z, 0-9, _ and -.`);
+        if (id.startsWith(ENGINE_COLLECTION_PREFIX))
+        {
+            throw new SyncConfigError(`Collection id "${id}" starts with ${ENGINE_COLLECTION_PREFIX}, which marks the engine's own collections.`);
+        }
         const other = seen.get(id.toLowerCase());
         if (other !== undefined) throw new SyncConfigError(`Collection ids ${other} and ${id} differ only in case, and Dropbox's paths don't tell them apart.`);
         seen.set(id.toLowerCase(), id);

@@ -124,7 +124,7 @@ describe('blobs', () => {
         const offline = await phone.sync();
 
         expect(new TextDecoder().decode(opened)).toBe('drawn on a plane');
-        expect(offline.failed.map(failure => failure.collection)).toEqual(['keyring', 'notes', 'lists']);
+        expect(offline.failed.map(failure => failure.collection)).toEqual(['_keyring', 'notes', 'lists']);
         expect(await store.pendingBlobs('notes')).toEqual([{ recordId: id, blobId: ref.id }]);
 
         l.offline = false;
