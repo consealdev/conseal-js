@@ -225,6 +225,23 @@ describe('SyncEngine.identity', () => {
         expect(sync.records.get(KEYRING_COLLECTION)?.get(KEYRING_RECORD_ID)).toEqual(stored);
     });
 
+    it('sends its own keyring once the one that didn\'t open is gone from the server', async () => {
+        const sync = syncServer();
+        await engine(sync, await holding()).sync();
+        const keyring = await holding();
+        const phone = engine(sync, keyring);
+        await expect(phone.identity()).rejects.toThrow(KeyringError);
+        const pushes = sync.pushes.length;
+        await phone.sync();
+        expect(sync.pushes).toHaveLength(pushes);
+
+        sync.records.get(KEYRING_COLLECTION)?.delete(KEYRING_RECORD_ID);
+        const identity = await phone.identity();
+
+        expect(keyringRecords(sync)).toBe(1);
+        expect(await publicPoint((await engine(sync, keyring).identity()).ecdh)).toBe(await publicPoint(identity.ecdh));
+    });
+
     it('stays out of the app\'s events and the sync report\'s counts', async () => {
         const sync = syncServer();
         const keyring = await holding();

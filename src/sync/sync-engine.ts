@@ -298,7 +298,8 @@ export class SyncEngine<Values extends Record<string, object>>
      * taken: when two devices create the keyring at once, the one whose push conflicts takes the other's.
      *
      * @throws KeyringError when the keyring still isn't on this device after that sync: the sync didn't finish, or the
-     * server's keyring doesn't open under this circle's AEK.
+     * server's keyring doesn't open under this circle's AEK. Once that keyring is gone from the server, as when its
+     * file is deleted, the next sync sends this device's.
      * @throws whatever `sync` throws.
      */
     public async identity(): Promise<Identity>
@@ -521,11 +522,11 @@ export class SyncEngine<Values extends Record<string, object>>
         }
         else
         {
-            // On the server, or still pending or refused here: the push above sent what it could.
-            if (listed > 0 || !isSettled(held)) return;
-            // Its version names a record the server no longer has.
+            // On the server, or still on its way here: the push above sent what it could.
+            if (listed > 0 || !isLostKeyring(held)) return;
+            // The keyring its version names, or the one that refused it, is no longer on the server.
             await this._write(KEYRING, KEYRING_RECORD_ID, current => (
-                isSettled(current) ? { ...current, version: undefined, pending: true } : current
+                isLostKeyring(current) ? { ...current, version: undefined, pending: true, rejected: undefined } : current
             ));
         }
         await this._push(KEYRING, aek, limits, config.maxBatchItems);
@@ -925,6 +926,15 @@ function checkedConfig(config: SyncConfig): SyncConfig
 function isSettled(record: LocalRecord | undefined): record is LocalRecord & { value: object }
 {
     return record !== undefined && record.value !== undefined && !record.pending;
+}
+
+/**
+ * A keyring this device holds that goes up again once the server has no keyring: one the server took, or one refused
+ * because the server's didn't open under the AEK.
+ */
+function isLostKeyring(record: LocalRecord | undefined): record is LocalRecord
+{
+    return isSettled(record) || record?.rejected === 'unreadable_conflict';
 }
 
 function isInvalidCursor(error: unknown): boolean
