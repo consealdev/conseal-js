@@ -46,6 +46,9 @@ const STORE_NAME = 'circle';
 /**
  * Keeps the keys in IndexedDB, the default in a browser. The AEK is stored as a non-extractable `CryptoKey`, so
  * a script on the page can use it but can't read its bytes.
+ *
+ * It closes its connection when another page of the app deletes or upgrades the database, so that page isn't left
+ * waiting, and opens it again on its next call.
  */
 export class IndexedDbCircleStore implements CircleStore
 {
@@ -74,16 +77,32 @@ export class IndexedDbCircleStore implements CircleStore
 
     private _open(): Promise<IDBDatabase>
     {
-        this._db ??= new Promise<IDBDatabase>((resolve, reject) => {
+        const opening = this._db ?? new Promise<IDBDatabase>((resolve, reject) => {
             const request = indexedDB.open(this._dbName, 1);
             request.onupgradeneeded = () => request.result.createObjectStore(STORE_NAME);
-            request.onsuccess = () => resolve(request.result);
+            request.onsuccess = () => {
+                const db = request.result;
+                db.onversionchange = () => {
+                    db.close();
+                    this._forget(opening);
+                };
+                // The browser closed it, as when the site's data is cleared.
+                db.onclose = () => this._forget(opening);
+                resolve(db);
+            };
             request.onerror = () => {
-                this._db = undefined;
+                this._forget(opening);
                 reject(request.error);
             };
         });
-        return this._db;
+        this._db = opening;
+        return opening;
+    }
+
+    /** Opens the database again on the next call, unless a newer connection has taken this one's place. */
+    private _forget(opening: Promise<IDBDatabase>): void
+    {
+        if (this._db === opening) this._db = undefined;
     }
 
     private async _request(mode: IDBTransactionMode, run: (store: IDBObjectStore) => IDBRequest): Promise<unknown>
