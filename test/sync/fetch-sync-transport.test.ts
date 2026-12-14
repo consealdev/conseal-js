@@ -1,7 +1,7 @@
 import { generateAesKey } from '../../src/core/index.js';
 import { describe, expect, it } from 'vitest';
 import { defineCollections, newRecordId } from '../../src/sync/collections.js';
-import { SyncProtocolError, SyncTransportError } from '../../src/sync/errors.js';
+import { DeviceNotRegisteredError, SyncProtocolError, SyncTransportError } from '../../src/sync/errors.js';
 import { FetchSyncTransport } from '../../src/sync/fetch-sync-transport.js';
 import { MemoryRecordStore } from '../../src/sync/record-store.js';
 import { SyncEngine } from '../../src/sync/sync-engine.js';
@@ -10,6 +10,13 @@ import { errorAnswer, stubFetch, type SentRequest, type StubAnswer, type StubFet
 
 const BASE = 'https://api.test/sync';
 const NOTES = '7f3a9c21';
+const DEVICE = '6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c';
+
+/** This device's circle, as the transport reads it. */
+function circle(deviceId: string | undefined): { deviceId: () => Promise<string | undefined> }
+{
+    return { deviceId: async () => deviceId };
+}
 
 const CONFIG: SyncConfig = {
     collections: [
@@ -32,7 +39,7 @@ const ITEM: PushItem = {
 function transport(answer: (request: SentRequest) => StubAnswer): { transport: FetchSyncTransport; stub: StubFetch }
 {
     const stub = stubFetch(answer);
-    return { transport: new FetchSyncTransport({ baseUrl: BASE, fetch: stub.fetch }), stub };
+    return { transport: new FetchSyncTransport({ baseUrl: BASE, fetch: stub.fetch, circle: circle(DEVICE) }), stub };
 }
 
 /** The routes of the sync contract, by the transport method that calls them. */
@@ -93,6 +100,9 @@ describe('FetchSyncTransport', () => {
         ['push', 413, 'too_many_items'],
         ['push', 413, 'request_too_large'],
         ['push', 429, 'rate_limited'],
+        ['getConfig', 403, 'device_revoked'],
+        ['pull', 403, 'device_revoked'],
+        ['push', 403, 'unknown_device'],
     ])('throws %s answering %i %s as a SyncTransportError', async (route, status, code) => {
         const { transport: t } = transport(() => errorAnswer(status, code));
 
@@ -100,6 +110,22 @@ describe('FetchSyncTransport', () => {
 
         expect(error).toBeInstanceOf(SyncTransportError);
         expect(error).toMatchObject({ status, code });
+    });
+
+    it.each(Object.keys(ROUTES))('names this device in Conseal-Device-Id on %s', async route => {
+        const { transport: t, stub } = transport(() => ({ status: 200, body: { collections: [], items: [], cursor: 'c1', hasMore: false, results: [] } }));
+
+        await ROUTES[route]?.(t);
+
+        expect(stub.sent[0]?.headers['Conseal-Device-Id']).toBe(DEVICE);
+    });
+
+    it.each(Object.keys(ROUTES))('throws DeviceNotRegisteredError on %s, sending nothing, when the device has no id', async route => {
+        const stub = stubFetch(() => ({ status: 200, body: CONFIG }));
+        const t = new FetchSyncTransport({ baseUrl: BASE, fetch: stub.fetch, circle: circle(undefined) });
+
+        await expect(ROUTES[route]?.(t)).rejects.toThrow(DeviceNotRegisteredError);
+        expect(stub.sent).toEqual([]);
     });
 
     it.each(Object.keys(ROUTES))('carries Retry-After from a busy server on %s', async route => {
@@ -140,7 +166,7 @@ describe('FetchSyncTransport blobs', () => {
         const apiStub = stubFetch(api);
         const storageStub = stubFetch(storage);
         return {
-            transport: new FetchSyncTransport({ baseUrl: BASE, fetch: apiStub.fetch, blobFetch: storageStub.fetch }),
+            transport: new FetchSyncTransport({ baseUrl: BASE, fetch: apiStub.fetch, blobFetch: storageStub.fetch, circle: circle(DEVICE) }),
             api: apiStub,
             storage: storageStub,
         };
@@ -157,6 +183,17 @@ describe('FetchSyncTransport blobs', () => {
         expect(api.sent).toMatchObject([{ method: 'POST', url: ROUTE, body: { size: 28 } }]);
         expect(storage.sent).toMatchObject([{ method: 'PUT', url: STORAGE, headers: { 'Content-Length': '28', 'x-amz-checksum-sha256': 'abc=' } }]);
         expect(storage.sent[0]?.bytes).toEqual(SEALED);
+    });
+
+    it('names this device to the blob routes, and never to the storage', async () => {
+        const { transport: t, api, storage } = transports(request => blobUrl(request.method === 'POST' ? 'PUT' : 'GET'), () => ({ status: 200 }));
+
+        await t.putBlob(NOTES, RECORD, BLOB, SEALED);
+        await t.getBlob(NOTES, RECORD, BLOB);
+        await t.deleteBlob(NOTES, RECORD, BLOB);
+
+        expect(api.sent.map(r => r.headers['Conseal-Device-Id'])).toEqual([DEVICE, DEVICE, DEVICE]);
+        expect(storage.sent.map(r => r.headers['Conseal-Device-Id'])).toEqual([undefined, undefined]);
     });
 
     it('asks for a download URL, then GETs the bytes, and gives undefined for a blob the storage doesn\'t hold', async () => {
@@ -234,6 +271,29 @@ describe('SyncEngine on FetchSyncTransport', () => {
         const sync = await engine(() => errorAnswer(401, 'unauthenticated'));
 
         await expect(sync.sync()).rejects.toMatchObject({ status: 401, code: 'unauthenticated' });
+    });
+
+    it.each(['device_revoked', 'unknown_device'])('throws a 403 %s from sync, for the device to join again or recover', async code => {
+        const sync = await engine(request => request.url === BASE ? { status: 200, body: CONFIG } : errorAnswer(403, code));
+
+        await expect(sync.sync()).rejects.toMatchObject({ status: 403, code });
+    });
+
+    it('throws a 403 from the config read too, before any collection', async () => {
+        const sync = await engine(() => errorAnswer(403, 'device_revoked'));
+
+        await expect(sync.sync()).rejects.toMatchObject({ status: 403, code: 'device_revoked' });
+    });
+
+    it('reports a 403 without the contract\'s codes as the collection\'s failure, as a proxy or storage sends it', async () => {
+        const sync = await engine(request => request.url === BASE
+            ? { status: 200, body: CONFIG }
+            : { status: 403, body: 'Forbidden' });
+
+        const report = await sync.sync();
+
+        expect(report.failed.map(failure => failure.collection)).toEqual(['_keyring', 'notes']);
+        expect(report.failed[0]?.error).toMatchObject({ status: 403, code: undefined });
     });
 
     it('pulls from the start when the server answers invalid_cursor', async () => {
