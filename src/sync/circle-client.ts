@@ -310,9 +310,9 @@ export class CircleClient
 
         if (options.revokeOtherDevices)
         {
-            for (const device of await this._transport.listDevices())
+            for (const device of await this._transport.listDevices(deviceId))
             {
-                if (device.deviceId !== deviceId) await this._transport.revokeDevice(device.deviceId);
+                if (device.deviceId !== deviceId) await this._transport.revokeDevice(device.deviceId, deviceId);
             }
         }
         return { deviceId, aekCommitment: commitment };
@@ -370,7 +370,7 @@ export class CircleClient
             throw new LockedError('Unlock the circle on this device to see its join requests.');
         }
         const aekCommitment = fromBase64(commitment);
-        const pending = await this._transport.listPendingJoins();
+        const pending = await this._transport.listPendingJoins(await this._callerId());
         return Promise.all(pending.map(async join => ({
             ...join,
             verificationCode: await deriveVerificationCode(join.request.ephemeralPublicKey, aekCommitment),
@@ -408,12 +408,12 @@ export class CircleClient
         }
         const encoded = encodeSealed(sealedAek);
         const passphraseCheck = await sealPassphraseCheck(passphrase, encoded, join.request.ephemeralPublicKey);
-        await this._transport.authorizeJoin(join.challengeId, encoded, passphraseCheck);
+        await this._transport.authorizeJoin(join.challengeId, encoded, passphraseCheck, await this._callerId());
     }
 
-    public denyJoin(challengeId: string): Promise<void>
+    public async denyJoin(challengeId: string): Promise<void>
     {
-        return this._transport.denyJoin(challengeId);
+        return this._transport.denyJoin(challengeId, await this._callerId());
     }
 
     /**
@@ -424,8 +424,8 @@ export class CircleClient
     public async devices(): Promise<CircleDevice[]>
     {
         const aek = await this.aek();
-        const current = await this.deviceId();
-        const devices = await this._transport.listDevices();
+        const current = await this._callerId();
+        const devices = await this._transport.listDevices(current);
         return Promise.all(devices.map(async ({ deviceId, sealedMeta, registeredAt }) => ({
             deviceId,
             ...await openDeviceMeta(aek, deviceId, sealedMeta),
@@ -438,9 +438,20 @@ export class CircleClient
      * Revokes a device: it stops syncing. It keeps the AEK it already holds, so revoking isn't the same as taking
      * the key back.
      */
-    public revokeDevice(deviceId: string): Promise<void>
+    public async revokeDevice(deviceId: string): Promise<void>
     {
-        return this._transport.revokeDevice(deviceId);
+        return this._transport.revokeDevice(deviceId, await this._callerId());
+    }
+
+    /** This device's id, which the routes only a member calls are sent with. */
+    private async _callerId(): Promise<string>
+    {
+        const deviceId = await this.deviceId();
+        if (deviceId === undefined)
+        {
+            throw new DeviceNotRegisteredError('This device isn\'t in the circle yet. Join or recover first.');
+        }
+        return deviceId;
     }
 
     /** This device's Secret Key and wrapped AEK, fetching the wrapped AEK from the server when it isn't local. */

@@ -11,6 +11,7 @@ import type {
 import type { EncodedSealed, EncodedSealedMeta, EncodedWrappedAek } from './encoding.js';
 import { SyncProtocolError, SyncTransportError } from './errors.js';
 import {
+    DEVICE_HEADER,
     FetchClient,
     field,
     isArray,
@@ -28,6 +29,9 @@ import {
  * `no_circle`, and `getWrappedAek` for `unknown_device` and `device_revoked`. Otherwise every method throws
  * `SyncTransportError` for an answer that isn't a success, as `FetchSyncTransport` does, so the app handles a `401`
  * from either the same way.
+ *
+ * The routes only a member calls name the calling device in `Conseal-Device-Id`, and the server answers
+ * `403 unknown_device` for a device its circle doesn't have, or `403 device_revoked`.
  */
 export class FetchCircleTransport implements CircleTransport
 {
@@ -93,9 +97,9 @@ export class FetchCircleTransport implements CircleTransport
         }
     }
 
-    public async listPendingJoins(): Promise<PendingJoinRequest[]>
+    public async listPendingJoins(callerId: string): Promise<PendingJoinRequest[]>
     {
-        const body = await this._client.send('GET', '/joins');
+        const body = await this._client.send('GET', '/joins', undefined, naming(callerId));
         return field(body, 'joins', isArray).map(join => ({
             challengeId: field(join, 'challengeId', isString),
             request: field(join, 'request', isObject) as JoinRequest,
@@ -103,19 +107,19 @@ export class FetchCircleTransport implements CircleTransport
         }));
     }
 
-    public async authorizeJoin(challengeId: string, sealedAek: EncodedSealed, passphraseCheck: EncodedSealed): Promise<void>
+    public async authorizeJoin(challengeId: string, sealedAek: EncodedSealed, passphraseCheck: EncodedSealed, callerId: string): Promise<void>
     {
-        await this._client.send('POST', `${joinPath(challengeId)}/authorize`, { sealedAek, passphraseCheck });
+        await this._client.send('POST', `${joinPath(challengeId)}/authorize`, { sealedAek, passphraseCheck }, naming(callerId));
     }
 
-    public async denyJoin(challengeId: string): Promise<void>
+    public async denyJoin(challengeId: string, callerId: string): Promise<void>
     {
-        await this._client.send('POST', `${joinPath(challengeId)}/deny`);
+        await this._client.send('POST', `${joinPath(challengeId)}/deny`, undefined, naming(callerId));
     }
 
-    public async listDevices(): Promise<StoredDevice[]>
+    public async listDevices(callerId: string): Promise<StoredDevice[]>
     {
-        const body = await this._client.send('GET', '/devices');
+        const body = await this._client.send('GET', '/devices', undefined, naming(callerId));
         return field(body, 'devices', isArray).map(device => ({
             deviceId: field(device, 'deviceId', isString),
             sealedMeta: optionalField(device, 'sealedMeta', isObject) as EncodedSealedMeta | undefined,
@@ -123,9 +127,9 @@ export class FetchCircleTransport implements CircleTransport
         }));
     }
 
-    public async revokeDevice(deviceId: string): Promise<void>
+    public async revokeDevice(deviceId: string, callerId: string): Promise<void>
     {
-        await this._client.send('DELETE', devicePath(deviceId));
+        await this._client.send('DELETE', devicePath(deviceId), undefined, naming(callerId));
     }
 
     /** Reads a route, or returns undefined when the server answers with one of the `absent` codes: nothing to read. */
@@ -143,6 +147,12 @@ export class FetchCircleTransport implements CircleTransport
         }
         return read(body);
     }
+}
+
+/** The header that names the calling device, for the routes only a member calls. */
+function naming(callerId: string): Record<string, string>
+{
+    return { [DEVICE_HEADER]: callerId };
 }
 
 function devicePath(deviceId: string): string

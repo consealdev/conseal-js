@@ -60,6 +60,9 @@ export type JoinStatus =
  * cryptographic step; a transport only moves the encoded values to the server and back. Every method acts for the
  * signed-in user, and throws for an answer that isn't a success, except where it says it returns undefined.
  * `FetchCircleTransport` is one, for the circle routes of conseal-sync-spec.
+ *
+ * The methods only a member of the circle calls take `callerId`, the id of the device that calls, which
+ * `CircleClient` passes. A server refuses a device its circle doesn't have, or revoked.
  */
 export interface CircleTransport
 {
@@ -89,14 +92,14 @@ export interface CircleTransport
 
     getJoinStatus(challengeId: string): Promise<JoinStatus>;
 
-    listPendingJoins(): Promise<PendingJoinRequest[]>;
+    listPendingJoins(callerId: string): Promise<PendingJoinRequest[]>;
 
     /** Hands the joining device its sealed AEK and the sealed check of the approver's passphrase. */
-    authorizeJoin(challengeId: string, sealedAek: EncodedSealed, passphraseCheck: EncodedSealed): Promise<void>;
+    authorizeJoin(challengeId: string, sealedAek: EncodedSealed, passphraseCheck: EncodedSealed, callerId: string): Promise<void>;
 
-    denyJoin(challengeId: string): Promise<void>;
+    denyJoin(challengeId: string, callerId: string): Promise<void>;
 
-    listDevices(): Promise<StoredDevice[]>;
+    listDevices(callerId: string): Promise<StoredDevice[]>;
 
-    revokeDevice(deviceId: string): Promise<void>;
+    revokeDevice(deviceId: string, callerId: string): Promise<void>;
 }

@@ -3,11 +3,18 @@
 import type { CircleClient } from './circle-client.js';
 import { toArrayBuffer } from './encoding.js';
 import { DeviceNotRegisteredError, SyncProtocolError, SyncTransportError } from './errors.js';
-import { FetchClient, field, isArray, isBoolean, isObject, isString, type FetchFunction, type FetchTransportOptions } from './fetch-client.js';
+import {
+    DEVICE_HEADER,
+    FetchClient,
+    field,
+    isArray,
+    isBoolean,
+    isObject,
+    isString,
+    type FetchFunction,
+    type FetchTransportOptions,
+} from './fetch-client.js';
 import type { BlobUrl, PushItem, PushResult, SyncConfig, SyncPage, SyncRecord, SyncTransport } from './sync-transport.js';
-
-/** The header every request names this device in, as the sync contract asks. */
-const DEVICE_HEADER = 'Conseal-Device-Id';
 
 export interface FetchSyncTransportOptions extends FetchTransportOptions
 {

@@ -285,6 +285,40 @@ describe('SyncEngine on FetchSyncTransport', () => {
         await expect(sync.sync()).rejects.toMatchObject({ status: 403, code: 'device_revoked' });
     });
 
+    it('throws DeviceNotRegisteredError from sync on a device with no id, sending nothing', async () => {
+        const stub = stubFetch(() => ({ status: 200, body: CONFIG }));
+        const aek = await generateAesKey(false);
+        const sync = new SyncEngine({
+            collections,
+            transport: new FetchSyncTransport({ baseUrl: BASE, fetch: stub.fetch, circle: circle(undefined) }),
+            store: new MemoryRecordStore(),
+            keyring: { aek: async () => aek },
+        });
+
+        await expect(sync.sync()).rejects.toThrow(DeviceNotRegisteredError);
+        expect(stub.sent).toEqual([]);
+    });
+
+    it('throws DeviceNotRegisteredError from a collection once the device has lost its id, with the config read kept', async () => {
+        let deviceId: string | undefined = DEVICE;
+        const stub = stubFetch(request => {
+            if (request.url === BASE) return { status: 200, body: CONFIG };
+            if (request.method === 'POST') return accepted(request);
+            return { status: 200, body: { items: [], cursor: 'c1', hasMore: false } };
+        });
+        const aek = await generateAesKey(false);
+        const sync = new SyncEngine({
+            collections,
+            transport: new FetchSyncTransport({ baseUrl: BASE, fetch: stub.fetch, circle: { deviceId: async () => deviceId } }),
+            store: new MemoryRecordStore(),
+            keyring: { aek: async () => aek },
+        });
+        expect((await sync.sync()).failed).toEqual([]);
+        deviceId = undefined;
+
+        await expect(sync.sync()).rejects.toThrow(DeviceNotRegisteredError);
+    });
+
     it('reports a 403 without the contract\'s codes as the collection\'s failure, as a proxy or storage sends it', async () => {
         const sync = await engine(request => request.url === BASE
             ? { status: 200, body: CONFIG }

@@ -2,6 +2,9 @@
 
 import { SyncProtocolError, SyncTransportError } from './errors.js';
 
+/** The header a request names its device in, as the sync and circle contracts ask. */
+export const DEVICE_HEADER = 'Conseal-Device-Id';
+
 /**
  * The app's `fetch`: the global one, or a wrapper that adds the app's sign-in, such as a bearer token it refreshes
  * when it expires.
