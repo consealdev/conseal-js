@@ -74,8 +74,8 @@ export interface DropboxSyncTransportOptions extends DropboxTransportOptions
  * the current file for the engine to merge. A delete writes a tombstone in the file, and deletes the record's blobs,
  * `sync/<collectionId>/<recordId>/<blobId>`. A pull lists the collection's folder from its cursor, Dropbox's, and
  * downloads each record that changed. A file deleted from Dropbox outside the app is passed over: a device that holds
- * its record writes it again. A file that isn't a record's, such as one edited by hand, comes back as a record that
- * doesn't open, which the engine reports and passes over.
+ * its record writes it again, as `SyncEngine` does for the keyring, `sync/_keyring/`. A file that isn't a record's,
+ * such as one edited by hand, comes back as a record that doesn't open, which the engine reports and passes over.
  *
  * Every method throws `SyncTransportError` for an answer that isn't a success, with Dropbox's status: `401` when the
  * user has to sign in to Dropbox again. A network failure comes through as `fetch` threw it.
