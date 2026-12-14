@@ -8,6 +8,13 @@ import { toArrayBuffer, type EncodedSealedMeta } from './encoding.js';
 const MAX_NAME_LENGTH = 256;
 const MAX_PLATFORM_LENGTH = 64;
 
+/**
+ * The size of every sealed name and platform, padded with spaces after the JSON, so that a sealed value's size tells
+ * one name from another to nobody. The longest the limits allow fits, with every character escaped to six bytes.
+ */
+const PADDED_BYTES = 2048;
+const SPACE = 0x20;
+
 const ENCODER = new TextEncoder();
 const DECODER = new TextDecoder();
 
@@ -25,14 +32,15 @@ export function checkDeviceMeta(meta: DeviceMeta): void
 }
 
 /**
- * Seals a device's name and platform under the AEK, bound to the device's id so they can't be moved to another
- * device. Returns undefined when the device gives neither, so a save keeps the ones stored.
+ * Seals a device's name and platform under the AEK, padded to one size and bound to the device's id so they can't be
+ * moved to another device. Returns undefined when the device gives neither, so a save keeps the ones stored.
  */
 export async function sealDeviceMeta(aek: CryptoKey, deviceId: string, meta: DeviceMeta): Promise<EncodedSealedMeta | undefined>
 {
     checkDeviceMeta(meta);
     if (meta.name === undefined && meta.platform === undefined) return undefined;
-    const plaintext = ENCODER.encode(JSON.stringify({ name: meta.name, platform: meta.platform }));
+    const plaintext = new Uint8Array(PADDED_BYTES).fill(SPACE);
+    plaintext.set(ENCODER.encode(JSON.stringify({ name: meta.name, platform: meta.platform })));
     const { ciphertext, iv } = await seal(aek, toArrayBuffer(plaintext), additionalData(deviceId));
     return { ciphertext: toBase64(ciphertext), iv: toBase64(iv) };
 }
