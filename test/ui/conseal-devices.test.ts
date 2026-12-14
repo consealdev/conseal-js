@@ -62,6 +62,16 @@ describe('<conseal-devices>', () => {
         expect(findAll(list, '.device')[0]?.querySelectorAll('button').length).to.equal(0);
     });
 
+    it('asks to unlock first on a locked device, since the names open with the AEK', async () => {
+        const { laptop, list } = await laptopAndTablet();
+        await laptop.lock();
+
+        await list.reload();
+
+        expect(findAll(list, '.device')).to.have.length(0);
+        expect(textOf(list)).to.include('Unlock the circle on this device to see its devices.');
+    });
+
     it('says so when the server refuses to remove the last device', async () => {
         const { laptop, list } = await laptopAndTablet();
         laptop.revokeDevice = () => Promise.reject(new SyncTransportError(409, { code: 'last_device' }));

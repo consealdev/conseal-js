@@ -4,6 +4,7 @@ import { css, html, nothing, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import type { CircleClient, CircleDevice } from '../sync/circle-client.js';
+import { LockedError } from '../sync/errors.js';
 import { CircleElement } from './ceremony-element.js';
 import { ceremonyStyles } from './ceremony-styles.js';
 import { errorText, isServerCode } from './error-text.js';
@@ -15,7 +16,8 @@ export interface DeviceRevokedDetail
 }
 
 /**
- * The devices in the user's circle, with a way to remove any but this one. A removed device stops syncing, but keeps
+ * The devices in the user's circle, with a way to remove any but this one. Their names are sealed under the AEK, so
+ * the list loads once the device is unlocked. A removed device stops syncing, but keeps
  * what it already holds. It's a convenience: no key material passes through it.
  *
  * @fires device-revoked - a device left the circle; `detail` is a `DeviceRevokedDetail`
@@ -58,7 +60,16 @@ export class ConsealDevices extends CircleElement
         }
         catch (error)
         {
-            this._error = errorText(error, 'The devices couldn\'t be loaded. Try again.');
+            if (error instanceof LockedError)
+            {
+                // Locked, the device shows no names: they open only with the AEK.
+                this._devices = [];
+                this._error = 'Unlock the circle on this device to see its devices.';
+            }
+            else
+            {
+                this._error = errorText(error, 'The devices couldn\'t be loaded. Try again.');
+            }
         }
         finally
         {
