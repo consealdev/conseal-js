@@ -79,7 +79,8 @@ export interface DropboxSyncTransportOptions extends DropboxTransportOptions
  *
  * Every method throws `SyncTransportError` for an answer that isn't a success, with Dropbox's status: `401` when the
  * user has to sign in to Dropbox again. A network failure comes through as `fetch` threw it, and a call Dropbox doesn't
- * answer in time as a `DOMException` named `TimeoutError`: a minute, plus a second for each 10 kB it moves.
+ * answer in time as a `DOMException` named `TimeoutError`: a minute, plus a second for each 10 kB it moves, and for
+ * `waitForChange` 4 minutes.
  */
 export class DropboxSyncTransport implements SyncTransport
 {
