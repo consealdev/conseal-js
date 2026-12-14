@@ -493,22 +493,20 @@ export class SyncEngine<Values extends Record<string, object>>
     }
 
     /**
-     * Syncs the keyring, creates it when neither this device nor the server holds one, and writes it back when only
-     * this device does. It is pulled from the start every time, not from its cursor, so a keyring the server lost, as
+     * Syncs the keyring, creates it when this device holds none after the pull, and writes it back when only this
+     * device holds it. It is pulled from the start every time, not from its cursor, so a keyring the server lost, as
      * a file deleted from the user's Dropbox, shows however long ago that was. The keyring's collection holds the
      * keyring alone, so a pull that brings nothing means the server has none. A new keyring, or one written back,
      * goes up with no base version, so when another device's got there first, the push conflicts and this device
-     * takes that one in place of its own.
+     * takes that one in place of its own. A server keyring that doesn't open stays: a new one conflicts with it, and
+     * stops as `unreadable_conflict`.
      */
     private async _syncKeyring(aek: CryptoKey, limits: CollectionLimits, config: SyncConfig): Promise<void>
     {
         await this._push(KEYRING, aek, limits, config.maxBatchItems);
-        if (await this._pull(KEYRING, aek, config.maxPageItems, true) > 0) return;
+        const listed = await this._pull(KEYRING, aek, config.maxPageItems, true);
 
         const held = await this._store.get(KEYRING.name, KEYRING_RECORD_ID);
-        // Still pending, or refused: the push above sent what it could.
-        if (held !== undefined && !isSettled(held)) return;
-
         if (held === undefined)
         {
             const value = await newKeyring();
@@ -523,6 +521,8 @@ export class SyncEngine<Values extends Record<string, object>>
         }
         else
         {
+            // On the server, or still pending or refused here: the push above sent what it could.
+            if (listed > 0 || !isSettled(held)) return;
             // Its version names a record the server no longer has.
             await this._write(KEYRING, KEYRING_RECORD_ID, current => (
                 isSettled(current) ? { ...current, version: undefined, pending: true } : current
@@ -770,7 +770,7 @@ export class SyncEngine<Values extends Record<string, object>>
                 if (cursor === undefined || !isInvalidCursor(error)) throw error;
                 // The server can't resume from this cursor: start again from the beginning, which merges idempotently.
                 cursor = undefined;
-                await this._store.setCursor(c.name, undefined);
+                if (!fromStart) await this._store.setCursor(c.name, undefined);
                 continue;
             }
 

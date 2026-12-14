@@ -218,7 +218,10 @@ describe('SyncEngine.identity', () => {
 
         const phone = engine(sync, await holding());
 
-        await expect(phone.identity()).rejects.toThrow(KeyringError);
+        const refusal = phone.identity();
+
+        await expect(refusal).rejects.toThrow(KeyringError);
+        await expect(refusal).rejects.toThrow('The server\'s keyring doesn\'t open under this circle\'s AEK.');
         expect(sync.records.get(KEYRING_COLLECTION)?.get(KEYRING_RECORD_ID)).toEqual(stored);
     });
 
