@@ -121,6 +121,12 @@ export class CircleClient
         this._aekInMemory = options.aekInMemory ?? false;
     }
 
+    /** Whether this client holds the unlocked AEK in memory only (the `aekInMemory` option), as `SyncEngine`'s `sealAtRest` needs. */
+    public get aekInMemory(): boolean
+    {
+        return this._aekInMemory;
+    }
+
     /** This device's id, once it has created, joined or recovered the circle. */
     public deviceId(): Promise<string | undefined>
     {

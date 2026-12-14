@@ -500,6 +500,13 @@ describe('CircleClient', () => {
 });
 
 describe('A client that holds the AEK in memory', () => {
+    it('says so, as a client that keeps the AEK in its store does not', () => {
+        const server = new FakeCircleServer();
+
+        expect(inMemory(server).aekInMemory).toBe(true);
+        expect(device(server).aekInMemory).toBe(false);
+    });
+
     it('never puts the AEK in its store, after a setup, an unlock or an unlock from a held AEK', async () => {
         const server = new FakeCircleServer();
         const store = new MemoryCircleStore();

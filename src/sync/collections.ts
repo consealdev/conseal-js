@@ -24,7 +24,10 @@ export interface CollectionDefinition
     id: string;
     /** How a remote change combines with this device's copy. `lastWriteWins` when absent; none when immutable. */
     merge?: MergeDescriptor | undefined;
-    /** Top-level fields that stay on this device: never sealed or sent, and kept from the local copy on a merge. */
+    /**
+     * Top-level fields that stay on this device: never sealed or sent, and kept from the local copy on a merge. With
+     * the engine's `sealAtRest` the store holds them sealed with the rest of the value; they still never leave.
+     */
     localOnly?: readonly string[] | undefined;
     /** Append-only: a record is created once and never changed or deleted, so it never conflicts. */
     immutable?: boolean | undefined;
