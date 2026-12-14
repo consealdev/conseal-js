@@ -7,6 +7,7 @@ import type {
     StoredDevice,
 } from '../../src/sync/circle-transport.js';
 import type { EncodedSealed, EncodedSealedMeta, EncodedWrappedAek } from '../../src/sync/encoding.js';
+import { SyncTransportError } from '../../src/sync/errors.js';
 
 const JOIN_TTL_MS = 5 * 60 * 1000;
 
@@ -196,8 +197,8 @@ class FakeCircleTransport implements CircleTransport
     private _member(callerId: string): void
     {
         const caller = this._server.devices.get(callerId);
-        if (!caller) throw new Error('403: the circle has no such device.');
-        if (caller.revoked) throw new Error('403: the device is revoked.');
+        if (!caller) throw new SyncTransportError(403, { code: 'unknown_device' });
+        if (caller.revoked) throw new SyncTransportError(403, { code: 'device_revoked' });
     }
 
     private _challenge(challengeId: string): Challenge
