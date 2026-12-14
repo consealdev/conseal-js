@@ -11,11 +11,14 @@ export type RejectionCode =
     /** The server answered a push with a conflict whose current record doesn't open, so there is nothing to merge. */
     | 'unreadable_conflict';
 
-/** One record as this device holds it: the plaintext and its sync state. */
+/** One record as this device holds it: its value and its sync state. */
 export interface LocalRecord
 {
     id: string;
-    /** The plaintext, local-only fields included; undefined when this device deleted it and the delete isn't pushed. */
+    /**
+     * The plaintext, local-only fields included; undefined when this device deleted it and the delete isn't pushed.
+     * With `sealAtRest` the store holds this value sealed, and the engine opens it.
+     */
     value: object | undefined;
     /** The server version this copy builds on; undefined when the server has never held it. */
     version: string | undefined;
@@ -39,7 +42,8 @@ export interface PendingBlob
 }
 
 /**
- * Where the app keeps its records on the device, in plaintext: IndexedDB, OPFS, or memory. Collections are named by
+ * Where the app keeps its records on the device, in plaintext unless the engine's `sealAtRest` is set, when it holds
+ * each value sealed: IndexedDB, OPFS, or memory. Collections are named by
  * the registry's names, which never leave the device, and by `KEYRING_COLLECTION`, the engine's own, which holds the
  * user's identity: a store that sets up a place per collection, such as an IndexedDB object store, sets up that one
  * too. Beside the records it keeps each collection's blob changes waiting for a sync, which hold sealed blobs, so a

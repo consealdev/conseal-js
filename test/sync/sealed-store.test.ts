@@ -280,6 +280,34 @@ describe('SyncEngine with sealAtRest', () => {
         expect(await laptop.engine.get('notes', id)).toEqual({ title: 'groceries and milk' });
     });
 
+    it('merges a conflict from the opened pending record, and keeps a local-only field and the stores sealed', async () => {
+        const c = await circle();
+        const phone = await device(c);
+        const laptop = await device(c);
+        const id = newRecordId();
+        await phone.engine.save('notes', id, { title: 'groceries' });
+        await phone.engine.sync();
+        await laptop.engine.sync();
+
+        await phone.engine.save('notes', id, { title: 'groceries for Monday' });
+        await laptop.engine.save('notes', id, { title: 'groceries for Tuesday', cached: true });
+        await phone.engine.sync();
+        const report = await laptop.engine.sync();
+        await phone.engine.sync();
+
+        expect(report).toMatchObject({ pushed: 1, merged: 1, failed: [] });
+        expect(await laptop.engine.get('notes', id)).toEqual({ title: 'groceries for Tuesday', cached: true });
+        expect(await phone.engine.get('notes', id)).toEqual({ title: 'groceries for Tuesday' });
+        expect(await laptop.engine.sync()).toMatchObject({ pushed: 0, merged: 0, failed: [] });
+        for (const { store } of [phone, laptop])
+        {
+            const text = await storedText(store);
+            expect(text).not.toContain('Monday');
+            expect(text).not.toContain('Tuesday');
+            expect(text).not.toContain('cached');
+        }
+    });
+
     it('exports the records opened', async () => {
         const c = await circle();
         const { engine } = await device(c);

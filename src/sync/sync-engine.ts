@@ -86,6 +86,10 @@ export interface SyncEngineOptions<Values extends Record<string, object>>
      * It needs a keyring that holds the AEK in memory only (`aekInMemory`, as `CircleClient` has it), since a key kept in
      * storage would sit beside the records it seals. Without one, the constructor throws `SyncConfigError`.
      *
+     * A record that doesn't open, because the AEK is not the one that sealed it, makes `get`, `pending` and `list` throw for
+     * its collection. So the app clears its store when the AEK is replaced, as when the circle is set up again, and when
+     * it turns this option on over a store of plaintext records.
+     *
      * The store keeps the rest as it is: ids, server versions, pending marks and `rev`. A store that reads inside a
      * value, such as an index on one of its fields, finds the sealed value there: sort and search after `list`.
      */
