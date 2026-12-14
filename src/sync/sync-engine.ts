@@ -427,7 +427,9 @@ export class SyncEngine<Values extends Record<string, object>>
      * a call while one runs gets that run's report.
      *
      * A collection that fails, offline or on a server error, is reported in `failed` and the others carry on; when
-     * the server's config can't be read, every collection is. The app decides when to try again.
+     * the server's config can't be read, every collection is. A call that runs out of time, with a `TimeoutError` such
+     * as a transport's time limit throws, fails the collections after it too, untried: the connection is likely gone,
+     * and each would wait out a limit of its own. The app decides when to try again.
      *
      * @throws whatever the keyring throws when the device is locked, before anything is sent.
      * @throws SyncTransportError with status 401 when the user isn't signed in.
@@ -458,7 +460,7 @@ export class SyncEngine<Values extends Record<string, object>>
             return report;
         }
 
-        for (const c of collections)
+        for (const [index, c] of collections.entries())
         {
             const limits = config.collections.find(l => l.id === c.definition.id);
             if (limits === undefined)
@@ -488,6 +490,11 @@ export class SyncEngine<Values extends Record<string, object>>
                 if (error instanceof SyncTransportError && error.status === 401) throw error;
                 if (error instanceof SyncTransportError && error.status === 404) this._config = undefined;
                 report.failed.push({ collection: c.name, error });
+                if (isTimeout(error))
+                {
+                    report.failed.push(...collections.slice(index + 1).map(rest => ({ collection: rest.name, error })));
+                    return report;
+                }
             }
         }
         return report;
@@ -940,4 +947,10 @@ function isLostKeyring(record: LocalRecord | undefined): record is LocalRecord &
 function isInvalidCursor(error: unknown): boolean
 {
     return error instanceof SyncTransportError && error.status === 400 && error.code === 'invalid_cursor';
+}
+
+/** Whether a call ran out of time: a `TimeoutError`, as `AbortSignal.timeout` and the Dropbox transports throw it. */
+function isTimeout(error: unknown): boolean
+{
+    return error instanceof DOMException && error.name === 'TimeoutError';
 }

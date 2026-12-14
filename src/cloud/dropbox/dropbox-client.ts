@@ -3,6 +3,7 @@
 import { toArrayBuffer } from '../../sync/encoding.js';
 import { SyncProtocolError, SyncTransportError } from '../../sync/errors.js';
 import type { FetchFunction } from '../../sync/fetch-client.js';
+import { fetchWithin, type DropboxAnswer } from './time-limit.js';
 
 const API_BASE = 'https://api.dropboxapi.com/2/';
 const CONTENT_BASE = 'https://content.dropboxapi.com/2/';
@@ -11,6 +12,9 @@ const NOTIFY_BASE = 'https://notify.dropboxapi.com/2/';
 /** How many times a call Dropbox rate-limits is sent again, after the wait it asks for, before the error goes out. */
 const MAX_RATE_LIMIT_RETRIES = 3;
 const DEFAULT_RETRY_AFTER_SECONDS = 1;
+
+/** The random delay Dropbox adds to a long poll's timeout, at most, so the devices that poll don't all come back at once. */
+const LONGPOLL_JITTER_SECONDS = 90;
 
 /**
  * Returns an access token for the user's Dropbox. Given the token Dropbox has just refused as expired, it returns a
@@ -70,7 +74,8 @@ interface ApiError
  *
  * Every answer that isn't a success comes out as `SyncTransportError` with Dropbox's status: a `409` with Dropbox's
  * `error_summary` as its `code`, any other with the error's tag. A token Dropbox refuses as expired is asked for again
- * once, and a rate limit is waited out a few times. A network failure comes through as `fetch` threw it.
+ * once, and a rate limit is waited out a few times. A network failure comes through as `fetch` threw it, and a call
+ * that runs out of time as a `TimeoutError` (`fetchWithin`).
  */
 export class DropboxClient
 {
@@ -87,11 +92,11 @@ export class DropboxClient
     /** POSTs to an RPC endpoint with `args` as JSON, and returns the answer's JSON, unchecked. */
     public async rpc(endpoint: string, args: unknown): Promise<unknown>
     {
-        const response = await this._authorized(token => this._fetch(API_BASE + endpoint, {
+        const response = await this._authorized(token => fetchWithin(this._fetch, API_BASE + endpoint, {
             method: 'POST',
             headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
             body: JSON.stringify(args),
-        }));
+        }, endpoint));
         return parseJson(endpoint, await response.text());
     }
 
@@ -100,7 +105,7 @@ export class DropboxClient
     {
         // `strict_conflict` makes an update over a file deleted since its version a conflict, never a new file.
         const args = { path, mode, autorename: false, mute: true, strict_conflict: true };
-        const response = await this._authorized(token => this._fetch(`${CONTENT_BASE}files/upload`, {
+        const response = await this._authorized(token => fetchWithin(this._fetch, `${CONTENT_BASE}files/upload`, {
             method: 'POST',
             headers: {
                 Authorization: `Bearer ${token}`,
@@ -108,7 +113,7 @@ export class DropboxClient
                 'Dropbox-API-Arg': asciiJson(args),
             },
             body: toArrayBuffer(bytes),
-        }));
+        }, 'files/upload', { sentBytes: bytes.byteLength }));
         return fileOf(parseJson('files/upload', await response.text()), 'files/upload');
     }
 
@@ -118,13 +123,13 @@ export class DropboxClient
      */
     public async download(path: string): Promise<{ file: DropboxFile; bytes: Uint8Array } | undefined>
     {
-        let response: Response;
+        let response: DropboxAnswer;
         try
         {
-            response = await this._authorized(token => this._fetch(`${CONTENT_BASE}files/download`, {
+            response = await this._authorized(token => fetchWithin(this._fetch, `${CONTENT_BASE}files/download`, {
                 method: 'POST',
                 headers: { Authorization: `Bearer ${token}`, 'Dropbox-API-Arg': asciiJson({ path }) },
-            }));
+            }, 'files/download'));
         }
         catch (error)
         {
@@ -177,16 +182,16 @@ export class DropboxClient
 
     /**
      * Waits up to `timeoutSeconds` for a change under a listing's cursor, and returns as soon as there is one. Needs no
-     * token: the cursor is the authority.
+     * token: the cursor is the authority. Dropbox may hold it up to 90 seconds past `timeoutSeconds`, and the call
+     * allows that and the minute every call has to be answered, then throws a `TimeoutError`.
      */
     public async longpoll(cursor: string, timeoutSeconds: number, signal: AbortSignal | undefined): Promise<LongpollResult>
     {
-        const response = await this._fetch(`${NOTIFY_BASE}files/list_folder/longpoll`, {
+        const response = await fetchWithin(this._fetch, `${NOTIFY_BASE}files/list_folder/longpoll`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ cursor, timeout: timeoutSeconds }),
-            signal: signal ?? null,
-        });
+        }, 'files/list_folder/longpoll', { heldMs: (timeoutSeconds + LONGPOLL_JITTER_SECONDS) * 1000, signal });
         if (!response.ok) throw transportError(response.status, await readApiError(response));
 
         const body = parseJson('files/list_folder/longpoll', await response.text());
@@ -199,7 +204,7 @@ export class DropboxClient
      * Sends a request with the current access token, and returns its successful answer. Asks for a new token once when
      * Dropbox refuses the token as expired, and waits out a rate limit a few times.
      */
-    private async _authorized(send: (token: string) => Promise<Response>): Promise<Response>
+    private async _authorized(send: (token: string) => Promise<DropboxAnswer>): Promise<DropboxAnswer>
     {
         let token = await this._accessToken();
         let askedAgain = false;
@@ -369,7 +374,7 @@ function entryOf(value: unknown): DropboxEntry[]
 }
 
 /** Dropbox's error body, and how long it asks to wait after a rate limit. */
-async function readApiError(response: Response): Promise<ApiError>
+async function readApiError(response: DropboxAnswer): Promise<ApiError>
 {
     const header = response.headers.get('Retry-After')?.trim();
     const fallback = header !== undefined && /^\d+$/.test(header) ? Number(header) : DEFAULT_RETRY_AFTER_SECONDS;

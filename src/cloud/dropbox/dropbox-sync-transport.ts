@@ -78,7 +78,9 @@ export interface DropboxSyncTransportOptions extends DropboxTransportOptions
  * such as one edited by hand, comes back as a record that doesn't open, which the engine reports and passes over.
  *
  * Every method throws `SyncTransportError` for an answer that isn't a success, with Dropbox's status: `401` when the
- * user has to sign in to Dropbox again. A network failure comes through as `fetch` threw it.
+ * user has to sign in to Dropbox again. A network failure comes through as `fetch` threw it, and a call Dropbox doesn't
+ * answer in time as a `DOMException` named `TimeoutError`: a minute, plus a second for each 10 kB it moves, and for
+ * `waitForChange` 4 minutes.
  */
 export class DropboxSyncTransport implements SyncTransport
 {
@@ -162,9 +164,10 @@ export class DropboxSyncTransport implements SyncTransport
 
     /**
      * Waits for a change to the app's sync data, by any device: true once there is one, so the app calls `sync`; false
-     * when 90 seconds pass with none, so the app calls this again. The first call starts watching from that moment, so
-     * sync once before it. While the app is open, call it in a loop, and stop it with `signal`, whose abort reason it
-     * throws. It waits out the pause Dropbox asks for between two polls.
+     * when 90 seconds pass with none, or up to 90 more, as Dropbox adds, so the app calls this again. The first call
+     * starts watching from that moment, so sync once before it. While the app is open, call it in a loop, and stop it
+     * with `signal`, whose abort reason it throws. It waits out the pause Dropbox asks for between two polls. When
+     * Dropbox doesn't answer within 4 minutes, as over a connection that died, it throws a `TimeoutError`.
      */
     public async waitForChange(signal?: AbortSignal): Promise<boolean>
     {

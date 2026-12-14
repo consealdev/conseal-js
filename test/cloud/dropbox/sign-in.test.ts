@@ -1,5 +1,5 @@
 import { toBase64Url } from '../../../src/core/index.js';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     DropboxSignInError,
     dropboxTokenSource,
@@ -12,6 +12,7 @@ import {
 } from '../../../src/cloud/dropbox/sign-in.js';
 import { SyncTransportError } from '../../../src/sync/errors.js';
 import { FakeDropbox } from '../../support/fake-dropbox.js';
+import { silentFetch } from '../../support/silent-fetch.js';
 import { stubFetch } from '../../support/stub-fetch.js';
 
 const APP = { appKey: 'app-key', redirectUri: 'https://app.example/dropbox' };
@@ -116,6 +117,10 @@ describe('finishDropboxSignIn', () => {
 });
 
 describe('refreshDropboxTokens', () => {
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
     it('gets a new access token and keeps the refresh token', async () => {
         const dropbox = new FakeDropbox();
         const tokens = { accessToken: 'token-1', expiresAt: 0, refreshToken: 'refresh-1' };
@@ -134,6 +139,17 @@ describe('refreshDropboxTokens', () => {
 
         expect(caught).toBeInstanceOf(SyncTransportError);
         expect(caught).toMatchObject({ status: 401, code: 'invalid_grant' });
+    });
+
+    it('gives up on a refresh Dropbox never answers, so the calls waiting on the token don\'t wait for ever', async () => {
+        const silent = silentFetch();
+        const tokens = { accessToken: 'token-1', expiresAt: 0, refreshToken: 'refresh-1' };
+        vi.useFakeTimers();
+
+        const refreshing = refreshDropboxTokens('app-key', tokens, { fetch: silent.fetch }).catch((error: unknown) => error);
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(await refreshing).toMatchObject({ name: 'TimeoutError', message: expect.stringContaining('oauth2/token') });
     });
 });
 

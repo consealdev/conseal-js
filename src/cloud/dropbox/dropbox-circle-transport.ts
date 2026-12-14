@@ -71,7 +71,8 @@ type JoinFile =
  * refuse, with the contract's status and code: `409 circle_exists`, `404 no_circle`, `404 unknown_join`,
  * `409 join_not_pending`, `410 join_expired`, `409 join_not_authorized`, `403 join_mismatch` and `409 last_device`.
  * Revoking a device that is gone already succeeds, so a retry is safe. A `401` means the user has to sign in to
- * Dropbox again.
+ * Dropbox again. A call Dropbox doesn't answer in time throws a `DOMException` named `TimeoutError`: a minute, plus a
+ * second for each 10 kB it moves.
  */
 export class DropboxCircleTransport implements CircleTransport
 {
