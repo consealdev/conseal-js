@@ -7,6 +7,7 @@ import type {
     StoredDevice,
 } from '../../src/sync/circle-transport.js';
 import type { EncodedSealed, EncodedSealedMeta, EncodedWrappedAek } from '../../src/sync/encoding.js';
+import { SyncTransportError } from '../../src/sync/errors.js';
 
 const JOIN_TTL_MS = 5 * 60 * 1000;
 
@@ -28,8 +29,8 @@ interface Challenge
 
 /**
  * One user's circle as an honest server keeps it, in memory, following conseal's circle API rules: the commitment
- * is written once, a challenge is authorized once and consumed once, requests expire by the server's clock, and
- * the last device can't be revoked.
+ * is written once, a challenge is authorized once and consumed once, requests expire by the server's clock, the
+ * last device can't be revoked, and the routes only a member calls refuse a caller that isn't one.
  */
 export class FakeCircleServer
 {
@@ -43,6 +44,14 @@ export class FakeCircleServer
     public transport(): CircleTransport
     {
         return new FakeCircleTransport(this);
+    }
+
+    /** Revokes a device, as another device of the circle would. */
+    public revoke(deviceId: string): void
+    {
+        const device = this.devices.get(deviceId);
+        if (device === undefined) throw new Error(`The server has no device ${deviceId}.`);
+        device.revoked = true;
     }
 }
 
@@ -128,8 +137,9 @@ class FakeCircleTransport implements CircleTransport
         }
     }
 
-    public async listPendingJoins(): Promise<PendingJoinRequest[]>
+    public async listPendingJoins(callerId: string): Promise<PendingJoinRequest[]>
     {
+        this._member(callerId);
         const pending: PendingJoinRequest[] = [];
         for (const [challengeId, challenge] of this._server.challenges)
         {
@@ -142,8 +152,9 @@ class FakeCircleTransport implements CircleTransport
         return pending;
     }
 
-    public async authorizeJoin(challengeId: string, sealedAek: EncodedSealed, passphraseCheck: EncodedSealed): Promise<void>
+    public async authorizeJoin(challengeId: string, sealedAek: EncodedSealed, passphraseCheck: EncodedSealed, callerId: string): Promise<void>
     {
+        this._member(callerId);
         const challenge = this._challenge(challengeId);
         this._expire(challenge);
         if (challenge.status !== 'pending') throw new Error(`410: the challenge is ${challenge.status}.`);
@@ -152,21 +163,24 @@ class FakeCircleTransport implements CircleTransport
         challenge.passphraseCheck = passphraseCheck;
     }
 
-    public async denyJoin(challengeId: string): Promise<void>
+    public async denyJoin(challengeId: string, callerId: string): Promise<void>
     {
+        this._member(callerId);
         const challenge = this._challenge(challengeId);
         if (challenge.status === 'pending') challenge.status = 'denied';
     }
 
-    public async listDevices(): Promise<StoredDevice[]>
+    public async listDevices(callerId: string): Promise<StoredDevice[]>
     {
+        this._member(callerId);
         return [...this._server.devices.values()]
             .filter(device => !device.revoked)
             .map(({ deviceId, sealedMeta, registeredAt }) => ({ deviceId, sealedMeta, registeredAt }));
     }
 
-    public async revokeDevice(deviceId: string): Promise<void>
+    public async revokeDevice(deviceId: string, callerId: string): Promise<void>
     {
+        this._member(callerId);
         const device = this._server.devices.get(deviceId);
         if (!device) throw new Error('404: no such device.');
         const active = [...this._server.devices.values()].filter(candidate => !candidate.revoked);
@@ -185,6 +199,14 @@ class FakeCircleTransport implements CircleTransport
             wrappedAek,
             revoked: false,
         });
+    }
+
+    /** Refuses a caller the circle doesn't have, or revoked, as a server does on the routes only a member calls. */
+    private _member(callerId: string): void
+    {
+        const caller = this._server.devices.get(callerId);
+        if (!caller) throw new SyncTransportError(403, { code: 'unknown_device' });
+        if (caller.revoked) throw new SyncTransportError(403, { code: 'device_revoked' });
     }
 
     private _challenge(challengeId: string): Challenge

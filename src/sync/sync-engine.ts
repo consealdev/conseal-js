@@ -14,8 +14,10 @@ import { blobRefs, isBlobRef, newBlob, openBlob as openSealedBlob, sealBlob, typ
 import { isRecordId, validateCollections, type CollectionDefinition, type CollectionDefinitions } from './collections.js';
 import {
     BlobNotFoundError,
+    DeviceNotRegisteredError,
     ImmutableRecordError,
     InvalidRecordError,
+    isDeviceOutOfCircle,
     KeyringError,
     SyncConfigError,
     SyncError,
@@ -433,6 +435,9 @@ export class SyncEngine<Values extends Record<string, object>>
      *
      * @throws whatever the keyring throws when the device is locked, before anything is sent.
      * @throws SyncTransportError with status 401 when the user isn't signed in.
+     * @throws SyncTransportError with status 403 when the server no longer takes this device: `device_revoked` when it
+     * was revoked from the circle, `unknown_device` when the circle doesn't have it. The device joins again or recovers.
+     * @throws DeviceNotRegisteredError when the transport has no id for this device, as before it joins.
      */
     public sync(): Promise<SyncReport>
     {
@@ -455,7 +460,7 @@ export class SyncEngine<Values extends Record<string, object>>
         }
         catch (error)
         {
-            if (error instanceof SyncTransportError && error.status === 401) throw error;
+            if (endsSync(error)) throw error;
             report.failed = collections.map(c => ({ collection: c.name, error }));
             return report;
         }
@@ -487,7 +492,7 @@ export class SyncEngine<Values extends Record<string, object>>
             }
             catch (error)
             {
-                if (error instanceof SyncTransportError && error.status === 401) throw error;
+                if (endsSync(error)) throw error;
                 if (error instanceof SyncTransportError && error.status === 404) this._config = undefined;
                 report.failed.push({ collection: c.name, error });
                 if (isTimeout(error))
@@ -942,6 +947,16 @@ function isSettled(record: LocalRecord | undefined): record is LocalRecord & { v
 function isLostKeyring(record: LocalRecord | undefined): record is LocalRecord & { value: object }
 {
     return isSettled(record) || (record?.value !== undefined && record.rejected === 'unreadable_conflict');
+}
+
+/**
+ * Whether an error ends the whole sync, for the app to act on rather than a collection to try again: no signed-in user,
+ * or a device the server doesn't take.
+ */
+function endsSync(error: unknown): boolean
+{
+    if (error instanceof DeviceNotRegisteredError || isDeviceOutOfCircle(error)) return true;
+    return error instanceof SyncTransportError && error.status === 401;
 }
 
 function isInvalidCursor(error: unknown): boolean

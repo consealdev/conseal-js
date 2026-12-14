@@ -67,11 +67,12 @@ function rewritten(server: FakeCircleServer, answers: Partial<CircleTransport>):
             honest.saveWrappedAek(deviceId, wrappedAek, sealedMeta, challengeId),
         createJoin: request => honest.createJoin(request),
         getJoinStatus: challengeId => honest.getJoinStatus(challengeId),
-        listPendingJoins: () => honest.listPendingJoins(),
-        authorizeJoin: (challengeId, sealedAek, passphraseCheck) => honest.authorizeJoin(challengeId, sealedAek, passphraseCheck),
-        denyJoin: challengeId => honest.denyJoin(challengeId),
-        listDevices: () => honest.listDevices(),
-        revokeDevice: deviceId => honest.revokeDevice(deviceId),
+        listPendingJoins: callerId => honest.listPendingJoins(callerId),
+        authorizeJoin: (challengeId, sealedAek, passphraseCheck, callerId) =>
+            honest.authorizeJoin(challengeId, sealedAek, passphraseCheck, callerId),
+        denyJoin: (challengeId, callerId) => honest.denyJoin(challengeId, callerId),
+        listDevices: callerId => honest.listDevices(callerId),
+        revokeDevice: (deviceId, callerId) => honest.revokeDevice(deviceId, callerId),
         ...answers,
     };
 }

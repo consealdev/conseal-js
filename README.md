@@ -56,7 +56,7 @@ const { mnemonic } = await circle.setup(passphrase);   // show the mnemonic once
 
 const sync = new SyncEngine<Notes>({
     collections: defineCollections<Notes>({ notes: { id: '7f3a9c21', schemaVersion: 1 } }),
-    transport: new FetchSyncTransport({ baseUrl: '/api/sync' }),
+    transport: new FetchSyncTransport({ baseUrl: '/api/sync', circle }),   // names this device on every request
     store: new MemoryRecordStore(),   // the app's own RecordStore in production
     keyring: circle,
 });

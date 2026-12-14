@@ -4,12 +4,14 @@ import { CircleClient } from '../../src/sync/circle-client.js';
 import { MemoryCircleStore } from '../../src/sync/circle-store.js';
 import type { CircleTransport } from '../../src/sync/circle-transport.js';
 import type { EncodedSealed, EncodedSealedMeta, EncodedWrappedAek } from '../../src/sync/encoding.js';
-import { SyncProtocolError, SyncTransportError } from '../../src/sync/errors.js';
+import { DeviceNotRegisteredError, SyncProtocolError, SyncTransportError } from '../../src/sync/errors.js';
 import { FetchCircleTransport } from '../../src/sync/fetch-circle-transport.js';
 import { errorAnswer, stubFetch, type SentRequest, type StubAnswer, type StubFetch } from '../support/stub-fetch.js';
 
 const BASE = 'https://api.test/circle';
 const DEVICE = '6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c';
+/** The device that calls the routes only a member calls. */
+const CALLER = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
 const CHALLENGE = '4c8e1a2b3d5f47a69b0c1d2e3f4a5b6c';
 const COMMITMENT = 'n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=';
 
@@ -25,8 +27,11 @@ function transport(answer: (request: SentRequest) => StubAnswer): { transport: F
     return { transport: new FetchCircleTransport({ baseUrl: BASE, fetch: stub.fetch }), stub };
 }
 
-/** Every method of the transport, with the request it sends and an answer the contract allows. */
-const ROUTES: Record<string, { call: (t: CircleTransport) => Promise<unknown>; sends: string; body?: unknown; answer: StubAnswer }> = {
+/**
+ * Every method of the transport, with the request it sends and an answer the contract allows. `member` marks the
+ * routes only a member calls, which name the calling device.
+ */
+const ROUTES: Record<string, { call: (t: CircleTransport) => Promise<unknown>; sends: string; body?: unknown; answer: StubAnswer; member?: true }> = {
     createCircle: {
         call: t => t.createCircle({ deviceId: DEVICE, aekCommitment: COMMITMENT, wrappedAek: WRAPPED, sealedMeta: SEALED_META }),
         sends: `POST ${BASE}`,
@@ -61,32 +66,40 @@ const ROUTES: Record<string, { call: (t: CircleTransport) => Promise<unknown>; s
         answer: { status: 200, body: { status: 'pending' } },
     },
     listPendingJoins: {
-        call: t => t.listPendingJoins(),
+        call: t => t.listPendingJoins(CALLER),
         sends: `GET ${BASE}/joins`,
         answer: { status: 200, body: { joins: [] } },
+        member: true,
     },
     authorizeJoin: {
-        call: t => t.authorizeJoin(CHALLENGE, SEALED, SEALED),
+        call: t => t.authorizeJoin(CHALLENGE, SEALED, SEALED, CALLER),
         sends: `POST ${BASE}/joins/${CHALLENGE}/authorize`,
         body: { sealedAek: SEALED, passphraseCheck: SEALED },
         answer: { status: 204 },
+        member: true,
     },
     denyJoin: {
-        call: t => t.denyJoin(CHALLENGE),
+        call: t => t.denyJoin(CHALLENGE, CALLER),
         sends: `POST ${BASE}/joins/${CHALLENGE}/deny`,
         answer: { status: 204 },
+        member: true,
     },
     listDevices: {
-        call: t => t.listDevices(),
+        call: t => t.listDevices(CALLER),
         sends: `GET ${BASE}/devices`,
         answer: { status: 200, body: { devices: [] } },
+        member: true,
     },
     revokeDevice: {
-        call: t => t.revokeDevice(DEVICE),
+        call: t => t.revokeDevice(DEVICE, CALLER),
         sends: `DELETE ${BASE}/devices/${DEVICE}`,
         answer: { status: 204 },
+        member: true,
     },
 };
+
+const MEMBER_ROUTES = Object.keys(ROUTES).filter(name => ROUTES[name]?.member);
+const OTHER_ROUTES = Object.keys(ROUTES).filter(name => !ROUTES[name]?.member);
 
 function route(name: string): (typeof ROUTES)[string]
 {
@@ -104,6 +117,24 @@ describe('FetchCircleTransport', () => {
 
         expect(stub.sent.map(r => `${r.method} ${r.url}`)).toEqual([sends]);
         expect(stub.sent[0]?.body).toEqual(body);
+    });
+
+    it.each(MEMBER_ROUTES)('names the calling device in Conseal-Device-Id on %s', async name => {
+        const { call, answer } = route(name);
+        const { transport: t, stub } = transport(() => answer);
+
+        await call(t);
+
+        expect(stub.sent[0]?.headers['Conseal-Device-Id']).toBe(CALLER);
+    });
+
+    it.each(OTHER_ROUTES)('names no device on %s, which a device calls before it is a member or names it already', async name => {
+        const { call, answer } = route(name);
+        const { transport: t, stub } = transport(() => answer);
+
+        await call(t);
+
+        expect(stub.sent[0]?.headers).not.toHaveProperty('Conseal-Device-Id');
     });
 
     it('reads the commitment', async () => {
@@ -179,14 +210,14 @@ describe('FetchCircleTransport', () => {
         const join = { challengeId: CHALLENGE, request: REQUEST, receivedAt: '2026-10-14T12:00:01Z', expiresAt: '2026-10-14T12:05:01Z' };
         const { transport: t } = transport(() => ({ status: 200, body: { joins: [join] } }));
 
-        expect(await t.listPendingJoins()).toEqual([{ challengeId: CHALLENGE, request: REQUEST, receivedAt: Date.UTC(2026, 9, 14, 12, 0, 1) }]);
+        expect(await t.listPendingJoins(CALLER)).toEqual([{ challengeId: CHALLENGE, request: REQUEST, receivedAt: Date.UTC(2026, 9, 14, 12, 0, 1) }]);
     });
 
     it('throws a SyncProtocolError for a join whose receipt time isn\'t a date', async () => {
         const join = { challengeId: CHALLENGE, request: REQUEST, receivedAt: 'soon' };
         const { transport: t } = transport(() => ({ status: 200, body: { joins: [join] } }));
 
-        await expect(t.listPendingJoins()).rejects.toThrow(SyncProtocolError);
+        await expect(t.listPendingJoins(CALLER)).rejects.toThrow(SyncProtocolError);
     });
 
     it('lists the devices with their sealed names, leaving out a device that sealed none', async () => {
@@ -196,7 +227,7 @@ describe('FetchCircleTransport', () => {
         ];
         const { transport: t } = transport(() => ({ status: 200, body: { devices } }));
 
-        expect(await t.listDevices()).toEqual([
+        expect(await t.listDevices(CALLER)).toEqual([
             { deviceId: DEVICE, sealedMeta: SEALED_META, registeredAt: '2026-10-14T12:00:00Z' },
             { deviceId: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d', registeredAt: '2026-10-14T12:01:00Z' },
         ]);
@@ -220,6 +251,9 @@ describe('FetchCircleTransport', () => {
         ['authorizeJoin', 410, 'join_expired'],
         ['denyJoin', 409, 'join_not_pending'],
         ['listDevices', 429, 'rate_limited'],
+        ['listDevices', 403, 'unknown_device'],
+        ['revokeDevice', 403, 'device_revoked'],
+        ['authorizeJoin', 403, 'device_revoked'],
     ])('throws %s answering %i %s as a SyncTransportError', async (name, status, code) => {
         const { transport: t } = transport(() => errorAnswer(status, code));
 
@@ -249,8 +283,32 @@ describe('CircleClient on FetchCircleTransport', () => {
 
     it('rejects revoking the last device with the server\'s last_device error', async () => {
         const { transport: t } = transport(() => errorAnswer(409, 'last_device'));
-        const circle = new CircleClient({ transport: t, store: new MemoryCircleStore() });
+        const store = new MemoryCircleStore();
+        await store.put('deviceId', DEVICE);
+        const circle = new CircleClient({ transport: t, store });
 
         await expect(circle.revokeDevice(DEVICE)).rejects.toMatchObject({ status: 409, code: 'last_device' });
+    });
+
+    it('names this device when it revokes another', async () => {
+        const { transport: t, stub } = transport(() => ({ status: 204 }));
+        const store = new MemoryCircleStore();
+        await store.put('deviceId', CALLER);
+        const circle = new CircleClient({ transport: t, store });
+
+        await circle.revokeDevice(DEVICE);
+
+        expect(stub.sent[0]?.headers['Conseal-Device-Id']).toBe(CALLER);
+    });
+
+    it.each<[string, (circle: CircleClient) => Promise<unknown>]>([
+        ['revokeDevice', circle => circle.revokeDevice(DEVICE)],
+        ['denyJoin', circle => circle.denyJoin(CHALLENGE)],
+    ])('throws DeviceNotRegisteredError from %s on a device with no id, sending nothing', async (_, call) => {
+        const { transport: t, stub } = transport(() => ({ status: 204 }));
+        const circle = new CircleClient({ transport: t, store: new MemoryCircleStore() });
+
+        await expect(call(circle)).rejects.toThrow(DeviceNotRegisteredError);
+        expect(stub.sent).toEqual([]);
     });
 });

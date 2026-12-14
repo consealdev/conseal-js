@@ -1,12 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 
+import type { CircleClient } from './circle-client.js';
 import { toArrayBuffer } from './encoding.js';
-import { SyncProtocolError, SyncTransportError } from './errors.js';
-import { FetchClient, field, isArray, isBoolean, isObject, isString, type FetchFunction, type FetchTransportOptions } from './fetch-client.js';
+import { DeviceNotRegisteredError, SyncProtocolError, SyncTransportError } from './errors.js';
+import {
+    DEVICE_HEADER,
+    FetchClient,
+    field,
+    isArray,
+    isBoolean,
+    isObject,
+    isString,
+    type FetchFunction,
+    type FetchTransportOptions,
+} from './fetch-client.js';
 import type { BlobUrl, PushItem, PushResult, SyncConfig, SyncPage, SyncRecord, SyncTransport } from './sync-transport.js';
 
 export interface FetchSyncTransportOptions extends FetchTransportOptions
 {
+    /**
+     * This device's `CircleClient`, for the device's id. Every request names the device, and the server refuses one its
+     * circle doesn't have, or revoked.
+     */
+    circle: Pick<CircleClient, 'deviceId'>;
+
     /**
      * The `fetch` for the storage URLs the server presigns. It must not add the app's sign-in: a presigned URL carries
      * its own, and object storage refuses a request that carries two. Defaults to the global one.
@@ -16,21 +33,25 @@ export interface FetchSyncTransportOptions extends FetchTransportOptions
 
 /**
  * A `SyncTransport` over `fetch`, for the sync routes of conseal-sync-spec (`openapi.yaml`), which a backend such as
- * `ConsealDev.ConsealSync` serves. The app's `fetch` carries its sign-in; a blob's bytes go to and from object storage
- * directly, through the URLs the server presigns.
+ * `ConsealDev.ConsealSync` serves. The app's `fetch` carries its sign-in, and every request names this device in
+ * `Conseal-Device-Id`; a blob's bytes go to and from object storage directly, through the URLs the server presigns.
  *
  * Every method throws `SyncTransportError` for an answer that isn't a success, with the status, the body's `code` and
- * `Retry-After`, and `SyncProtocolError` for a success the contract doesn't allow. A network failure comes through as
- * `fetch` threw it.
+ * `Retry-After`, and `SyncProtocolError` for a success the contract doesn't allow. A device the server no longer takes is
+ * answered `403`, with the code `device_revoked`, or `unknown_device` when the circle never had it. A network failure
+ * comes through as `fetch` threw it. Before sending anything, every method throws `DeviceNotRegisteredError` when the
+ * circle holds no id for this device yet.
  */
 export class FetchSyncTransport implements SyncTransport
 {
     private readonly _client: FetchClient;
+    private readonly _circle: Pick<CircleClient, 'deviceId'>;
     private readonly _blobFetch: FetchFunction;
 
     constructor(options: FetchSyncTransportOptions)
     {
         this._client = new FetchClient(options);
+        this._circle = options.circle;
         // Called as a plain function, as FetchClient calls the app's fetch, so `window.fetch` itself works here too.
         const blobFetch = options.blobFetch;
         this._blobFetch = blobFetch === undefined
@@ -40,7 +61,7 @@ export class FetchSyncTransport implements SyncTransport
 
     public async getConfig(): Promise<SyncConfig>
     {
-        const body = await this._client.send('GET', '');
+        const body = await this._send('GET', '');
         // The engine checks the limits it uses.
         field(body, 'collections', isArray);
         return body as SyncConfig;
@@ -50,7 +71,7 @@ export class FetchSyncTransport implements SyncTransport
     {
         const query = new URLSearchParams({ limit: String(limit) });
         if (cursor !== undefined) query.set('cursor', cursor);
-        const body = await this._client.send('GET', `/${encodeURIComponent(collectionId)}?${query}`);
+        const body = await this._send('GET', `/${encodeURIComponent(collectionId)}?${query}`);
         return {
             items: field(body, 'items', isArray) as SyncRecord[],
             cursor: field(body, 'cursor', isString),
@@ -60,20 +81,20 @@ export class FetchSyncTransport implements SyncTransport
 
     public async push(collectionId: string, items: PushItem[]): Promise<PushResult[]>
     {
-        const body = await this._client.send('POST', `/${encodeURIComponent(collectionId)}`, { items });
+        const body = await this._send('POST', `/${encodeURIComponent(collectionId)}`, { items });
         return field(body, 'results', isArray) as PushResult[];
     }
 
     public async putBlob(collectionId: string, recordId: string, blobId: string, sealed: Uint8Array): Promise<void>
     {
-        const target = blobUrl(await this._client.send('POST', blobPath(collectionId, recordId, blobId), { size: sealed.byteLength }), 'PUT');
+        const target = blobUrl(await this._send('POST', blobPath(collectionId, recordId, blobId), { size: sealed.byteLength }), 'PUT');
         const response = await this._blobFetch(target.url, { method: 'PUT', headers: target.headers, body: toArrayBuffer(sealed) });
         if (!response.ok) throw storageError(response, 'upload');
     }
 
     public async getBlob(collectionId: string, recordId: string, blobId: string): Promise<Uint8Array | undefined>
     {
-        const target = blobUrl(await this._client.send('GET', blobPath(collectionId, recordId, blobId)), 'GET');
+        const target = blobUrl(await this._send('GET', blobPath(collectionId, recordId, blobId)), 'GET');
         const response = await this._blobFetch(target.url, { method: 'GET', headers: target.headers });
         if (response.status === 404) return undefined;
         if (!response.ok) throw storageError(response, 'download');
@@ -82,7 +103,18 @@ export class FetchSyncTransport implements SyncTransport
 
     public async deleteBlob(collectionId: string, recordId: string, blobId: string): Promise<void>
     {
-        await this._client.send('DELETE', blobPath(collectionId, recordId, blobId));
+        await this._send('DELETE', blobPath(collectionId, recordId, blobId));
+    }
+
+    /** Sends a request to the sync routes, naming this device. */
+    private async _send(method: string, path: string, body?: unknown): Promise<unknown>
+    {
+        const deviceId = await this._circle.deviceId();
+        if (deviceId === undefined)
+        {
+            throw new DeviceNotRegisteredError('This device isn\'t in the circle yet. Join or recover before syncing.');
+        }
+        return this._client.send(method, path, body, { [DEVICE_HEADER]: deviceId });
     }
 }
 

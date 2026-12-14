@@ -2,6 +2,9 @@
 
 import { SyncProtocolError, SyncTransportError } from './errors.js';
 
+/** The header a request names its device in, as the sync and circle contracts ask. */
+export const DEVICE_HEADER = 'Conseal-Device-Id';
+
 /**
  * The app's `fetch`: the global one, or a wrapper that adds the app's sign-in, such as a bearer token it refreshes
  * when it expires.
@@ -43,19 +46,19 @@ export class FetchClient
     }
 
     /**
-     * Sends a request to `path` under the base URL, with `body` as JSON when given.
+     * Sends a request to `path` under the base URL, with `body` as JSON when given, and `headers` beside the JSON ones.
      *
      * @returns the answer's JSON, or undefined when it has no body, as a `204` doesn't.
      * @throws SyncTransportError for an answer that isn't a success.
      * @throws SyncProtocolError for a success whose body isn't JSON.
      */
-    public async send(method: string, path: string, body?: unknown): Promise<unknown>
+    public async send(method: string, path: string, body?: unknown, headers: Readonly<Record<string, string>> = {}): Promise<unknown>
     {
-        const headers: Record<string, string> = { Accept: 'application/json' };
-        const init: RequestInit = { method, headers };
+        const sent: Record<string, string> = { ...headers, Accept: 'application/json' };
+        const init: RequestInit = { method, headers: sent };
         if (body !== undefined)
         {
-            headers['Content-Type'] = 'application/json';
+            sent['Content-Type'] = 'application/json';
             init.body = JSON.stringify(body);
         }
 

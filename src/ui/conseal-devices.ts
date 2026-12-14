@@ -4,7 +4,7 @@ import { css, html, nothing, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import type { CircleClient, CircleDevice } from '../sync/circle-client.js';
-import { LockedError } from '../sync/errors.js';
+import { isDeviceOutOfCircle, LockedError } from '../sync/errors.js';
 import { CircleElement } from './ceremony-element.js';
 import { ceremonyStyles } from './ceremony-styles.js';
 import { errorText, isServerCode } from './error-text.js';
@@ -18,7 +18,8 @@ export interface DeviceRevokedDetail
 /**
  * The devices in the user's circle, with a way to remove any but this one. Their names are sealed under the AEK, so
  * while the device is locked it asks the user to unlock first: call `reload()` once it is unlocked. A removed device
- * stops syncing, but keeps what it already holds. It's a convenience: no key material passes through it.
+ * stops syncing when it follows the contract, but keeps what it already holds. It's a convenience: no key material
+ * passes through it.
  *
  * @fires device-revoked - a device left the circle; `detail` is a `DeviceRevokedDetail`
  */
@@ -68,7 +69,7 @@ export class ConsealDevices extends CircleElement
             }
             else
             {
-                this._error = errorText(error, 'The devices couldn\'t be loaded. Try again.');
+                this._fail(error, 'The devices couldn\'t be loaded. Try again.');
             }
         }
         finally
@@ -183,15 +184,21 @@ export class ConsealDevices extends CircleElement
         }
         catch (error)
         {
-            this._error = isServerCode(error, 'last_device')
-                ? 'You can\'t remove the only device in your circle.'
-                : errorText(error, 'The device couldn\'t be removed. Try again.');
+            if (isServerCode(error, 'last_device')) this._error = 'You can\'t remove the only device in your circle.';
+            else this._fail(error, 'The device couldn\'t be removed. Try again.');
         }
         finally
         {
             this._revoking = undefined;
             this._confirming = undefined;
         }
+    }
+
+    /** Shows a failure. A device out of the circle shows no devices: the list is no longer its to manage. */
+    private _fail(error: unknown, fallback: string): void
+    {
+        if (isDeviceOutOfCircle(error)) this._devices = [];
+        this._error = errorText(error, fallback);
     }
 }
 

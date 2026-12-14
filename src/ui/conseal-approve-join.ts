@@ -3,7 +3,7 @@
 import { html, nothing, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import type { CircleClient, PendingJoin } from '../sync/circle-client.js';
-import { JoinExpiredError, WrongPassphraseError } from '../sync/errors.js';
+import { isDeviceOutOfCircle, JoinExpiredError, WrongPassphraseError } from '../sync/errors.js';
 import { CircleElement } from './ceremony-element.js';
 import { errorText, isServerCode } from './error-text.js';
 
@@ -41,11 +41,11 @@ export class ConsealApproveJoin extends CircleElement
         this._error = '';
         try
         {
-            this._joins = await circle.pendingJoins();
+            this._show(await circle.pendingJoins());
         }
         catch (error)
         {
-            this._error = errorText(error, 'The requests couldn\'t be loaded. Try again.');
+            this._fail(error, 'The requests couldn\'t be loaded. Try again.');
         }
         finally
         {
@@ -186,7 +186,7 @@ export class ConsealApproveJoin extends CircleElement
             }
             else
             {
-                this._error = errorText(error, 'The request couldn\'t be approved. Try again.');
+                this._fail(error, 'The request couldn\'t be approved. Try again.');
             }
         }
         finally
@@ -211,7 +211,7 @@ export class ConsealApproveJoin extends CircleElement
         }
         catch (error)
         {
-            this._error = errorText(error, 'The request couldn\'t be denied. It expires on its own within five minutes.');
+            this._fail(error, 'The request couldn\'t be denied. It expires on its own within five minutes.');
         }
         finally
         {
@@ -219,10 +219,26 @@ export class ConsealApproveJoin extends CircleElement
         }
     }
 
-    /** Moves on to the next request, with nothing carried over from this one. */
+    /** Shows a failure. A device out of the circle shows no requests: they are no longer its to answer. */
+    private _fail(error: unknown, fallback: string): void
+    {
+        if (isDeviceOutOfCircle(error)) this._show([]);
+        this._error = errorText(error, fallback);
+    }
+
+    /** Moves on to the next request. */
     private _dropFirst(): void
     {
-        this._joins = this._joins.slice(1);
+        this._show(this._joins.slice(1));
+    }
+
+    /**
+     * Shows these requests, with nothing carried over from the one shown before: a box ticked for one request never
+     * approves another.
+     */
+    private _show(joins: PendingJoin[]): void
+    {
+        this._joins = joins;
         this._codeConfirmed = false;
         this._passphrase = '';
     }

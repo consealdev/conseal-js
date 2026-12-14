@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { fixture, html, oneEvent, waitUntil } from '../support/dom.js';
 import { CircleClient } from '../../src/sync/circle-client.js';
 import { MemoryCircleStore } from '../../src/sync/circle-store.js';
+import { SyncTransportError } from '../../src/sync/errors.js';
 import { FakeCircleServer } from '../support/fake-circle-server.js';
 import { button, find, press, textOf, tick, type } from '../support/shadow.js';
 import type { ConsealApproveJoin } from '../../src/ui/conseal-approve-join.js';
@@ -19,17 +20,23 @@ function device(server: FakeCircleServer): CircleClient
 }
 
 /** A circle with a laptop in it, and a phone asking to join on its `<conseal-join>`, showing its code. */
-async function phoneAsking(): Promise<{ server: FakeCircleServer; laptop: CircleClient; phone: CircleClient; join: ConsealJoin }>
+async function phoneAsking(): Promise<{
+    server: FakeCircleServer;
+    laptop: CircleClient;
+    laptopId: string;
+    phone: CircleClient;
+    join: ConsealJoin;
+}>
 {
     const server = new FakeCircleServer();
     const laptop = device(server);
-    await laptop.setup(PASSPHRASE);
+    const { deviceId: laptopId } = await laptop.setup(PASSPHRASE);
     const phone = device(server);
     const join = await fixture<ConsealJoin>(html`
         <conseal-join app-name="Pinner" poll-interval="20" .circle=${phone} .deviceMeta=${{ name: 'Phone' }}></conseal-join>
     `);
     await waitUntil(() => textOf(join).includes('Approve this device'), 'The phone never showed its code.');
-    return { server, laptop, phone, join };
+    return { server, laptop, laptopId, phone, join };
 }
 
 /** The laptop's `<conseal-approve-join>`, once it has the phone's request. */
@@ -152,6 +159,38 @@ describe('<conseal-join> with <conseal-approve-join>', () => {
 
         await approve(element, PASSPHRASE);
         await waitUntil(() => textOf(element).includes('That request expired'), 'No expiry message.');
+    });
+
+    it.each([
+        ['checks again', (element: ConsealApproveJoin) => element.reload()],
+        ['approves', (element: ConsealApproveJoin) => approve(element, PASSPHRASE)],
+        ['denies', (element: ConsealApproveJoin) => press(element, 'Deny')],
+    ])('tells a laptop that was removed so when it %s, and shows it no request', async (_case, act) => {
+        const { server, laptop, laptopId } = await phoneAsking();
+        const element = await approver(laptop);
+        server.revoke(laptopId);
+
+        await act(element);
+        await waitUntil(() => textOf(element).includes('This device was removed from your circle.'), 'Never said so.');
+
+        expect(textOf(element)).to.include('Join again or recover it.');
+        expect(textOf(element)).not.to.include('A new device wants to join');
+    });
+
+    it('leaves the box unticked for the request it finds after a removed-device refusal', async () => {
+        const { laptop } = await phoneAsking();
+        const element = await approver(laptop);
+        // A server that refuses the approval, then lists the request again.
+        laptop.approveJoin = () => Promise.reject(new SyncTransportError(403, { code: 'device_revoked' }));
+
+        await approve(element, PASSPHRASE);
+        await waitUntil(() => textOf(element).includes('This device was removed from your circle.'), 'Never said so.');
+        await press(element, 'Check again');
+        await waitUntil(() => textOf(element).includes('A new device wants to join'), 'The request never came back.');
+        await type(element, '#passphrase', PASSPHRASE);
+
+        expect(find<HTMLInputElement>(element, 'input[type=checkbox]').checked).to.equal(false);
+        expect(button(element, 'Approve').disabled).to.equal(true);
     });
 
     it('finds a request that arrives later when the laptop checks again', async () => {
