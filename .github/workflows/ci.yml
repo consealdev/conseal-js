@@ -44,6 +44,9 @@ jobs:
   browser:
     name: Browser tests
     needs: playwright
+    # Run even when the version job fails: its image name is then wrong and the job fails, where a skip would count as
+    # a pass of this required check.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # Playwright's image holds the browsers and the system packages they need, so the job takes none from Ubuntu's
