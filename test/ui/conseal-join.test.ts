@@ -19,17 +19,23 @@ function device(server: FakeCircleServer): CircleClient
 }
 
 /** A circle with a laptop in it, and a phone asking to join on its `<conseal-join>`, showing its code. */
-async function phoneAsking(): Promise<{ server: FakeCircleServer; laptop: CircleClient; phone: CircleClient; join: ConsealJoin }>
+async function phoneAsking(): Promise<{
+    server: FakeCircleServer;
+    laptop: CircleClient;
+    laptopId: string;
+    phone: CircleClient;
+    join: ConsealJoin;
+}>
 {
     const server = new FakeCircleServer();
     const laptop = device(server);
-    await laptop.setup(PASSPHRASE);
+    const { deviceId: laptopId } = await laptop.setup(PASSPHRASE);
     const phone = device(server);
     const join = await fixture<ConsealJoin>(html`
         <conseal-join app-name="Pinner" poll-interval="20" .circle=${phone} .deviceMeta=${{ name: 'Phone' }}></conseal-join>
     `);
     await waitUntil(() => textOf(join).includes('Approve this device'), 'The phone never showed its code.');
-    return { server, laptop, phone, join };
+    return { server, laptop, laptopId, phone, join };
 }
 
 /** The laptop's `<conseal-approve-join>`, once it has the phone's request. */
@@ -154,14 +160,19 @@ describe('<conseal-join> with <conseal-approve-join>', () => {
         await waitUntil(() => textOf(element).includes('That request expired'), 'No expiry message.');
     });
 
-    it('tells a laptop that was removed so, and shows it no request', async () => {
-        const { server, laptop } = await phoneAsking();
+    it.each([
+        ['checks again', (element: ConsealApproveJoin) => element.reload()],
+        ['approves', (element: ConsealApproveJoin) => approve(element, PASSPHRASE)],
+        ['denies', (element: ConsealApproveJoin) => press(element, 'Deny')],
+    ])('tells a laptop that was removed so when it %s, and shows it no request', async (_case, act) => {
+        const { server, laptop, laptopId } = await phoneAsking();
         const element = await approver(laptop);
-        server.devices.get((await laptop.deviceId())!)!.revoked = true;
+        server.revoke(laptopId);
 
-        await element.reload();
+        await act(element);
+        await waitUntil(() => textOf(element).includes('This device was removed from your circle.'), 'Never said so.');
 
-        expect(textOf(element)).to.include('This device was removed from your circle. Join again or recover it.');
+        expect(textOf(element)).to.include('Join again or recover it.');
         expect(textOf(element)).not.to.include('A new device wants to join');
     });
 

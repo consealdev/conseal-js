@@ -45,6 +45,14 @@ export class FakeCircleServer
     {
         return new FakeCircleTransport(this);
     }
+
+    /** Revokes a device, as another device of the circle would. */
+    public revoke(deviceId: string): void
+    {
+        const device = this.devices.get(deviceId);
+        if (device === undefined) throw new Error(`The server has no device ${deviceId}.`);
+        device.revoked = true;
+    }
 }
 
 class FakeCircleTransport implements CircleTransport

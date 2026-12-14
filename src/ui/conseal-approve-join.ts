@@ -45,9 +45,7 @@ export class ConsealApproveJoin extends CircleElement
         }
         catch (error)
         {
-            // A device out of the circle shows none: the requests it had are no longer its to answer.
-            if (isDeviceOutOfCircle(error)) this._joins = [];
-            this._error = errorText(error, 'The requests couldn\'t be loaded. Try again.');
+            this._fail(error, 'The requests couldn\'t be loaded. Try again.');
         }
         finally
         {
@@ -188,7 +186,7 @@ export class ConsealApproveJoin extends CircleElement
             }
             else
             {
-                this._error = errorText(error, 'The request couldn\'t be approved. Try again.');
+                this._fail(error, 'The request couldn\'t be approved. Try again.');
             }
         }
         finally
@@ -213,12 +211,19 @@ export class ConsealApproveJoin extends CircleElement
         }
         catch (error)
         {
-            this._error = errorText(error, 'The request couldn\'t be denied. It expires on its own within five minutes.');
+            this._fail(error, 'The request couldn\'t be denied. It expires on its own within five minutes.');
         }
         finally
         {
             this._busy = false;
         }
+    }
+
+    /** Shows a failure. A device out of the circle shows no requests: they are no longer its to answer. */
+    private _fail(error: unknown, fallback: string): void
+    {
+        if (isDeviceOutOfCircle(error)) this._joins = [];
+        this._error = errorText(error, fallback);
     }
 
     /** Moves on to the next request, with nothing carried over from this one. */

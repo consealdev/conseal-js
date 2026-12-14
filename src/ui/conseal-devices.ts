@@ -68,9 +68,7 @@ export class ConsealDevices extends CircleElement
             }
             else
             {
-                // A device out of the circle shows none: the list it had is no longer its to manage.
-                if (isDeviceOutOfCircle(error)) this._devices = [];
-                this._error = errorText(error, 'The devices couldn\'t be loaded. Try again.');
+                this._fail(error, 'The devices couldn\'t be loaded. Try again.');
             }
         }
         finally
@@ -185,15 +183,21 @@ export class ConsealDevices extends CircleElement
         }
         catch (error)
         {
-            this._error = isServerCode(error, 'last_device')
-                ? 'You can\'t remove the only device in your circle.'
-                : errorText(error, 'The device couldn\'t be removed. Try again.');
+            if (isServerCode(error, 'last_device')) this._error = 'You can\'t remove the only device in your circle.';
+            else this._fail(error, 'The device couldn\'t be removed. Try again.');
         }
         finally
         {
             this._revoking = undefined;
             this._confirming = undefined;
         }
+    }
+
+    /** Shows a failure. A device out of the circle shows no devices: the list is no longer its to manage. */
+    private _fail(error: unknown, fallback: string): void
+    {
+        if (isDeviceOutOfCircle(error)) this._devices = [];
+        this._error = errorText(error, fallback);
     }
 }
 

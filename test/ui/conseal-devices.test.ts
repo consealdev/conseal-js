@@ -11,16 +11,22 @@ import '../../src/ui/conseal-devices.js';
 const PASSPHRASE = 'Correct horse 42 battery';
 
 /** A laptop and a tablet in one circle, and the laptop's device list. */
-async function laptopAndTablet(): Promise<{ server: FakeCircleServer; laptop: CircleClient; tabletId: string; list: ConsealDevices }>
+async function laptopAndTablet(): Promise<{
+    server: FakeCircleServer;
+    laptop: CircleClient;
+    laptopId: string;
+    tabletId: string;
+    list: ConsealDevices;
+}>
 {
     const server = new FakeCircleServer();
     const laptop = new CircleClient({ transport: server.transport(), store: new MemoryCircleStore() });
-    const { mnemonic } = await laptop.setup(PASSPHRASE, { name: 'Laptop', platform: 'macOS' });
+    const { mnemonic, deviceId: laptopId } = await laptop.setup(PASSPHRASE, { name: 'Laptop', platform: 'macOS' });
     const tablet = new CircleClient({ transport: server.transport(), store: new MemoryCircleStore() });
     const { deviceId: tabletId } = await tablet.recover(mnemonic, PASSPHRASE, { deviceMeta: { name: 'Tablet', platform: 'iPadOS' } });
     const list = await fixture<ConsealDevices>(html`<conseal-devices .circle=${laptop}></conseal-devices>`);
     await waitUntil(() => findAll(list, '.device').length === 2, 'The list never showed both devices.');
-    return { server, laptop, tabletId, list };
+    return { server, laptop, laptopId, tabletId, list };
 }
 
 describe('<conseal-devices>', () => {
@@ -73,17 +79,29 @@ describe('<conseal-devices>', () => {
     });
 
     it.each([
-        ['revoked', (server: FakeCircleServer, id: string) => { server.devices.get(id)!.revoked = true; }],
+        ['revoked', (server: FakeCircleServer, id: string) => server.revoke(id)],
         ['no longer on the server', (server: FakeCircleServer, id: string) => { server.devices.delete(id); }],
     ])('tells a device that is %s it was removed, rather than to try again', async (_case, remove) => {
-        const { server, laptop, list } = await laptopAndTablet();
-        remove(server, (await laptop.deviceId())!);
+        const { server, laptopId, list } = await laptopAndTablet();
+        remove(server, laptopId);
 
         await list.reload();
 
         expect(textOf(list)).to.include('This device was removed from your circle. Join again or recover it.');
         expect(textOf(list)).not.to.include('Try again.');
         expect(findAll(list, '.device')).to.have.length(0);
+    });
+
+    it('tells a device removed while its list was open, once it tries to remove another', async () => {
+        const { server, laptopId, tabletId, list } = await laptopAndTablet();
+        server.revoke(laptopId);
+
+        await press(list, 'Remove');
+        await press(list, 'Remove it');
+        await waitUntil(() => textOf(list).includes('This device was removed from your circle.'), 'Never said so.');
+
+        expect(findAll(list, '.device')).to.have.length(0);
+        expect(server.devices.get(tabletId)?.revoked).to.equal(false);
     });
 
     it('says so when the server refuses to remove the last device', async () => {
