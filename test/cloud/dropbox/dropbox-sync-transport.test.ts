@@ -1,5 +1,5 @@
 import { generateAesKey } from '../../../src/core/index.js';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DropboxSyncTransport, type DropboxSyncTransportOptions } from '../../../src/cloud/dropbox/dropbox-sync-transport.js';
 import { dropboxTokenSource, type DropboxTokens } from '../../../src/cloud/dropbox/sign-in.js';
 import type { BlobRef } from '../../../src/sync/blob-envelope.js';
@@ -10,6 +10,7 @@ import type { MergePolicyFactory } from '../../../src/sync/merge-policy.js';
 import { MemoryRecordStore } from '../../../src/sync/record-store.js';
 import { SyncEngine, type SyncEvent } from '../../../src/sync/sync-engine.js';
 import { FakeDropbox } from '../../support/fake-dropbox.js';
+import { silentFetch } from '../../support/silent-fetch.js';
 
 interface Note
 {
@@ -91,6 +92,10 @@ function text(bytes: Uint8Array | undefined): string
 }
 
 describe('DropboxSyncTransport', () => {
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
     it('syncs a record between two devices as a file in the app folder that holds only ciphertext', async () => {
         const u = await user();
         const phone = device(u);
@@ -314,6 +319,22 @@ describe('DropboxSyncTransport', () => {
         expect(error).toBeInstanceOf(SyncTransportError);
         expect((error as SyncTransportError).status).toBe(401);
         expect((error as SyncTransportError).code).toBe('invalid_access_token');
+    });
+
+    it('ends a sync once a call Dropbox never answers runs out of time, failing the collections after it untried', async () => {
+        const u = await user();
+        const silent = silentFetch();
+        const phone = device(u, transport(u, { fetch: silent.fetch }));
+        vi.useFakeTimers();
+
+        const syncing = phone.sync();
+        await silent.sent;
+        await vi.advanceTimersByTimeAsync(60_000);
+        const report = await syncing;
+
+        expect(report.failed.map(failure => failure.collection)).toEqual([KEYRING_COLLECTION, 'notes', 'lists']);
+        expect(report.failed.every(failure => failure.error instanceof DOMException && failure.error.name === 'TimeoutError')).toBe(true);
+        expect(silent.urls).toEqual(['https://api.dropboxapi.com/2/files/list_folder']);
     });
 
     it('waits out a rate limit and sends the write again', async () => {
