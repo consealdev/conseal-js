@@ -18,7 +18,8 @@ export interface DeviceRevokedDetail
 /**
  * The devices in the user's circle, with a way to remove any but this one. Their names are sealed under the AEK, so
  * while the device is locked it asks the user to unlock first: call `reload()` once it is unlocked. A removed device
- * stops syncing, but keeps what it already holds. It's a convenience: no key material passes through it.
+ * stops syncing when it follows the contract, but keeps what it already holds. It's a convenience: no key material
+ * passes through it.
  *
  * @fires device-revoked - a device left the circle; `detail` is a `DeviceRevokedDetail`
  */
