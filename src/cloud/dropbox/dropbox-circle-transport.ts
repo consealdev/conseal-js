@@ -8,6 +8,7 @@ import type {
     PendingJoinRequest,
     StoredDevice,
 } from '../../sync/circle-transport.js';
+import { isRecord, jsonBytes, parseJsonBytes } from '../../sync/cloud-files.js';
 import type { EncodedSealed, EncodedSealedMeta, EncodedWrappedAek } from '../../sync/encoding.js';
 import { SyncProtocolError, SyncTransportError } from '../../sync/errors.js';
 import {
@@ -15,9 +16,6 @@ import {
     DropboxClient,
     isConflict,
     isNotFound,
-    isRecord,
-    jsonBytes,
-    parseJsonBytes,
     type DropboxFile,
     type UploadMode,
 } from './dropbox-client.js';

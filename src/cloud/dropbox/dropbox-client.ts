@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 
-import { delay, isRecord, jsonBytes, parseJsonBytes } from '../../sync/cloud-files.js';
+import { delay, isRecord } from '../../sync/cloud-files.js';
 import { toArrayBuffer } from '../../sync/encoding.js';
 import { SyncProtocolError, SyncTransportError } from '../../sync/errors.js';
 import type { FetchFunction } from '../../sync/fetch-client.js';
 import { fetchWithin, type DropboxAnswer } from './time-limit.js';
-
-/** The helpers the Dropbox files import from here are the ones the cloud transports share. */
-export { delay, isRecord, jsonBytes, parseJsonBytes };
 
 const API_BASE = 'https://api.dropboxapi.com/2/';
 const CONTENT_BASE = 'https://content.dropboxapi.com/2/';

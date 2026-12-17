@@ -11,6 +11,7 @@ import {
     isConflict,
     OneDriveClient,
     type DeltaPage,
+    type OneDriveFile,
     type OneDriveTokenSource,
 } from './onedrive-client.js';
 
@@ -39,10 +40,11 @@ const MAX_PAGE_ITEMS = 100;
 const POLL_INTERVAL_MS = 15_000;
 
 /**
- * How many versions in a row a conflicted record may be missing before the transport gives up looking for its current
- * one: a version is gone only while a newer one is there, so a few misses in a row mean the record is gone.
+ * How many times the transport looks for a conflicted record's newest version: a version it lists can be replaced and
+ * deleted by another device before it reads it, so it lists again. A few misses in a row mean devices write it faster
+ * than this reads it.
  */
-const MAX_MISSING_VERSIONS = 4;
+const MAX_LOOKS = 4;
 
 const COLLECTION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const RECORD_FILE = /^([0-9a-f-]{36})\.([1-9][0-9]{0,8})\.json$/;
@@ -74,20 +76,24 @@ export interface OneDriveSyncTransportOptions extends OneDriveTransportOptions
  * A `SyncTransport` on the user's own OneDrive, with no server: the browser reads and writes the sealed records and
  * blobs in the app's folder there, with the user's own access token.
  *
- * A record is a file, `sync/<collectionId>/<recordId>.<n>.json`, and its version is `n`. The transport never writes
- * over a file: a push builds on version `n - 1` by creating version `n`, which OneDrive refuses when the file is there
- * already. That is a conflict, which the transport answers with the record's current version for the engine to merge.
- * It then deletes version `n - 1`. OneDrive's own check on the file's version, `If-Match`, isn't all-or-nothing: two
- * writes started at almost the same moment can both succeed, so a write over a file can lose an update unseen.
+ * A record is a file, `sync/<collectionId>/<recordId>/<recordId>.<n>.json`, and its version is `n`. The transport never
+ * writes over a file: a push builds on version `n - 1` by creating version `n`, with the create-only flag, which
+ * OneDrive refuses when the file is there already. OneDrive's own check on a file's version, `If-Match`, isn't
+ * all-or-nothing: two writes started at almost the same moment can both succeed, so a write over a file can lose an
+ * update unseen.
  *
- * A pull returns each version it finds of a record, oldest first. A file left behind, such as by a connection that
- * died between the two writes, or a version written by a device that was offline while newer ones replaced the number
- * it built on, is merged by the engine, and nothing is lost. A delete writes a tombstone as the next version, and
- * deletes the record's blobs, `sync/<collectionId>/<recordId>/<blobId>`. A pull follows the collection folder's change
- * list, OneDrive's `delta`, from its link, and downloads each record that changed. A file deleted from OneDrive
- * outside the app is passed over: a device that holds its record writes it again, as `SyncEngine` does for the
- * keyring, `sync/_keyring/`. A file that isn't a record's, such as one edited by hand, comes back as a record that
- * doesn't open, which the engine reports and passes over.
+ * A refusal is a conflict, which the transport answers with the record's current version for the engine to merge. So is
+ * a write that succeeds with a newer version in the record's folder: a version is deleted once the next is written, so a
+ * device that built on an old version writes to a number that is free, and the transport finds out by listing the
+ * folder. It deletes its own file then. After a write that stands, it deletes every older version.
+ *
+ * A pull returns each version it finds of a record, oldest first. A file left behind, such as by a connection that died
+ * between a write and a delete, is deleted by the next write, and merged by the engine meanwhile. A delete writes a
+ * tombstone as the next version, and deletes the record's blobs, `sync/<collectionId>/<recordId>/<blobId>`. A pull
+ * follows the collection folder's change list, OneDrive's `delta`, from its link, and downloads each record that
+ * changed. A file deleted from OneDrive outside the app is passed over: a device that holds its record writes it again,
+ * as `SyncEngine` does for the keyring, `sync/_keyring/`. A file that isn't a record's, such as one edited by hand,
+ * comes back as a record that doesn't open, which the engine reports and passes over.
  *
  * Every method throws `SyncTransportError` for an answer that isn't a success, with Microsoft's status: `401` when the
  * user has to sign in again. A network failure comes through as `fetch` threw it, and a call OneDrive doesn't answer
@@ -213,24 +219,36 @@ export class OneDriveSyncTransport implements SyncTransport
         const content = item.deleted
             ? { deletedAt: new Date().toISOString() }
             : { ciphertext: item.ciphertext, iv: item.iv, wrappedDek: item.wrappedDek };
+        const path = recordPath(folder, item.id, version);
         try
         {
-            await this._client.put(recordPath(folder, item.id, version), jsonBytes(content), true);
+            await this._client.put(path, jsonBytes(content), true);
         }
         catch (error)
         {
             if (!isConflict(error)) throw error;
-            return { id: item.id, status: 409, current: await this._currentRecord(folder, item.id, version) ?? null };
+            return { id: item.id, status: 409, current: await this._currentRecord(folder, item.id) ?? null };
         }
 
-        if (base > 0) await this._deleteReplaced(recordPath(folder, item.id, base));
-        // The blobs go only once the tombstone is written: a write that conflicted may have been to a record still live.
-        if (item.deleted) await this._client.delete(`${folder}/${item.id}`);
+        // OneDrive refuses a file that is there, not a number whose file was deleted when a newer version replaced it: a
+        // device that built on an old version writes to a free number. The newest version's file is always there, since
+        // a version is deleted only after the next one is written, so a newer version than this one means it is stale.
+        const files = await this._client.list(`${folder}/${item.id}`);
+        const versions = versionsOf(files, item.id);
+        if (versions.some(other => other > version))
+        {
+            await this._deleteQuietly(path);
+            return { id: item.id, status: 409, current: await this._currentRecord(folder, item.id) ?? null };
+        }
+
+        for (const older of versions.filter(other => other < version)) await this._deleteQuietly(recordPath(folder, item.id, older));
+        // The blobs go only once the tombstone is written and found current: a write that conflicted may be to a live record.
+        if (item.deleted) await this._deleteBlobs(folder, item.id, files);
         return { id: item.id, status: 200, version: String(version) };
     }
 
-    /** Deletes the version a write replaced. A failure here leaves a file that is passed over, so it doesn't fail the push. */
-    private async _deleteReplaced(path: string): Promise<void>
+    /** Deletes a version this transport replaced. A failure leaves a file the next write deletes, so it doesn't fail the push. */
+    private async _deleteQuietly(path: string): Promise<void>
     {
         try
         {
@@ -242,27 +260,29 @@ export class OneDriveSyncTransport implements SyncTransport
         }
     }
 
-    /**
-     * A conflicted record's current version: the newest of the versions from `from` up. Version `from` was there when
-     * the write conflicted, and is gone only if a newer one was written and the older deleted since.
-     */
-    private async _currentRecord(folder: string, id: string, from: number): Promise<SyncRecord | undefined>
+    /** Deletes a record's blobs: the files in its folder that aren't versions of the record. */
+    private async _deleteBlobs(folder: string, id: string, files: OneDriveFile[]): Promise<void>
     {
-        let current: SyncRecord | undefined;
-        let missed = 0;
-        for (let version = from; ; version++)
+        for (const file of files)
         {
-            const record = await this._readRecord(folder, id, version);
-            if (record !== undefined)
-            {
-                current = record;
-                missed = 0;
-            }
-            else if (current !== undefined || ++missed >= MAX_MISSING_VERSIONS)
-            {
-                return current;
-            }
+            if (!RECORD_FILE.test(file.name)) await this._client.delete(`${folder}/${id}/${file.name}`);
         }
+    }
+
+    /**
+     * A conflicted record's current version: the newest it finds. A version it lists may be replaced and deleted before
+     * it is read, so it lists again, a few times.
+     */
+    private async _currentRecord(folder: string, id: string): Promise<SyncRecord | undefined>
+    {
+        for (let look = 0; look < MAX_LOOKS; look++)
+        {
+            const newest = versionsOf(await this._client.list(`${folder}/${id}`), id).at(-1);
+            if (newest === undefined) return undefined;
+            const record = await this._readRecord(folder, id, newest);
+            if (record !== undefined) return record;
+        }
+        return undefined;
     }
 
     /** A record's file as the contract's record, or undefined when there is no such file. */
@@ -345,9 +365,20 @@ function checkCollectionIds(ids: string[]): void
     }
 }
 
+/** A record's version file: in the record's own folder, with the blobs, named for the record so the change list names it. */
 function recordPath(folder: string, id: string, version: number): string
 {
-    return `${folder}/${id}.${version}.json`;
+    return `${folder}/${id}/${id}.${version}.json`;
+}
+
+/** The versions of a record that a listing of its folder shows, oldest first. */
+function versionsOf(files: OneDriveFile[], id: string): number[]
+{
+    return files
+        .map(file => RECORD_FILE.exec(file.name))
+        .filter(match => match?.[1] === id)
+        .map(match => Number(match?.[2]))
+        .sort((a, b) => a - b);
 }
 
 /** The version a version string names, or undefined when it isn't one this transport gives. */

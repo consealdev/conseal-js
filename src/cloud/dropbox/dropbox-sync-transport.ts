@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 
+import { delay, isRecord, jsonBytes, parseJsonBytes } from '../../sync/cloud-files.js';
 import { isRecordId, type CollectionDefinition } from '../../sync/collections.js';
 import { SyncConfigError, SyncProtocolError, SyncTransportError } from '../../sync/errors.js';
 import type { FetchFunction } from '../../sync/fetch-client.js';
@@ -7,14 +8,10 @@ import { ENGINE_COLLECTION_PREFIX, KEYRING_COLLECTION } from '../../sync/identit
 import type { PushItem, PushResult, SyncConfig, SyncPage, SyncRecord, SyncTransport } from '../../sync/sync-transport.js';
 import {
     checkedFolder,
-    delay,
     DropboxClient,
     isConflict,
     isNotFound,
-    isRecord,
     isReset,
-    jsonBytes,
-    parseJsonBytes,
     type DropboxListing,
     type DropboxTokenSource,
 } from './dropbox-client.js';

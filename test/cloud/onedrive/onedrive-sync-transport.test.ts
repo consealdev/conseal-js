@@ -72,10 +72,10 @@ function device(u: User, link: OneDriveSyncTransport = transport(u)): SyncEngine
     });
 }
 
-/** Where a record's file of one version is. */
+/** Where a record's file of one version is: in the record's own folder, with its blobs. */
 function recordPath(collectionId: string, id: string, version = 1): string
 {
-    return `${ROOT}/sync/${collectionId}/${id}.${version}.json`;
+    return `${ROOT}/sync/${collectionId}/${id}/${id}.${version}.json`;
 }
 
 /** The record files of a collection, by name. */
@@ -140,14 +140,14 @@ describe('OneDriveSyncTransport', () => {
         await laptop.sync();
 
         expect(await laptop.openBlob('notes', id, attachment)).toEqual(bytes);
-        expect(u.onedrive.files(`${ROOT}/sync/${NOTES}/${id}`)).toEqual([`${ROOT}/sync/${NOTES}/${id}/${attachment.id}`]);
+        expect(u.onedrive.files(`${ROOT}/sync/${NOTES}/${id}`)).toEqual([recordPath(NOTES, id), `${ROOT}/sync/${NOTES}/${id}/${attachment.id}`].sort());
 
         await laptop.remove('notes', id);
         await laptop.sync();
         await phone.sync();
 
         expect(await phone.get('notes', id)).toBeUndefined();
-        expect(u.onedrive.files(`${ROOT}/sync/${NOTES}/${id}`)).toEqual([]);
+        expect(u.onedrive.files(`${ROOT}/sync/${NOTES}/${id}`)).toEqual([recordPath(NOTES, id, 2)]);
         expect(Object.keys(JSON.parse(text(u.onedrive.read(recordPath(NOTES, id, 2)))))).toEqual(['deletedAt']);
     });
 
@@ -249,7 +249,7 @@ describe('OneDriveSyncTransport', () => {
         expect(result).toEqual({ id, status: 409, current: null });
     });
 
-    it('keeps a version a write left behind when the delete of the replaced one failed, and merges both on the next pull', async () => {
+    it('merges a version a write left behind when the delete of the replaced one failed, and the next write deletes it', async () => {
         const u = await user();
         const phone = device(u);
         const laptop = device(u);
@@ -270,7 +270,7 @@ describe('OneDriveSyncTransport', () => {
         expect(await laptop.get('lists', id)).toEqual({ items: ['bread', 'milk'] });
         await laptop.save('lists', id, { items: ['bread', 'eggs', 'milk'] });
         await laptop.sync();
-        expect(recordFiles(u, LISTS)).toEqual([`${id}.1.json`, `${id}.3.json`]);
+        expect(recordFiles(u, LISTS)).toEqual([`${id}.3.json`]);
     });
 
     it('merges a conflict: a write over a file another device changed since', async () => {
@@ -311,6 +311,96 @@ describe('OneDriveSyncTransport', () => {
 
         expect(await phone.get('lists', id)).toEqual({ items: ['bread', 'eggs', 'milk'] });
         expect(await laptop.get('lists', id)).toEqual({ items: ['bread', 'eggs', 'milk'] });
+    });
+
+    it('answers a write built on an old version with a conflict once newer ones replaced it, though its number is free', async () => {
+        const u = await user();
+        const link = transport(u);
+        const id = newRecordId();
+        await link.push(NOTES, [write(id, null, 'one')]);
+        await link.push(NOTES, [write(id, '1', 'two')]);
+        await link.push(NOTES, [write(id, '2', 'three')]);
+        expect(recordFiles(u, NOTES)).toEqual([`${id}.3.json`]);
+
+        const [result] = await link.push(NOTES, [write(id, '1', 'stale')]);
+
+        expect(result).toMatchObject({ id, status: 409, current: { version: '3', ciphertext: 'three' } });
+        expect(recordFiles(u, NOTES)).toEqual([`${id}.3.json`]);
+    });
+
+    it('merges the edit of a device that was offline while another saved the record twice, leaving both with every item', async () => {
+        const u = await user();
+        const phone = device(u);
+        const laptop = device(u);
+        const id = newRecordId();
+        await phone.save('lists', id, { items: ['bread'] });
+        await phone.sync();
+        await laptop.sync();
+
+        await phone.save('lists', id, { items: ['bread', 'milk'] });
+        await phone.sync();
+        await phone.save('lists', id, { items: ['bread', 'eggs', 'milk'] });
+        await phone.sync();
+        await laptop.save('lists', id, { items: ['bread', 'rice'] });
+        const report = await laptop.sync();
+        await phone.sync();
+        await laptop.sync();
+        await phone.sync();
+
+        expect(report.merged).toBe(1);
+        expect(await phone.get('lists', id)).toEqual({ items: ['bread', 'eggs', 'milk', 'rice'] });
+        expect(await laptop.get('lists', id)).toEqual({ items: ['bread', 'eggs', 'milk', 'rice'] });
+        expect(recordFiles(u, LISTS)).toHaveLength(1);
+    });
+
+    it('leaves both devices with the same record when one that was offline edits a record another saved twice, last write wins', async () => {
+        const u = await user();
+        const phone = device(u);
+        const laptop = device(u);
+        const id = newRecordId();
+        await phone.save('notes', id, { title: 'one' });
+        await phone.sync();
+        await laptop.sync();
+
+        await phone.save('notes', id, { title: 'two' });
+        await phone.sync();
+        await phone.save('notes', id, { title: 'three' });
+        await phone.sync();
+        await laptop.save('notes', id, { title: 'laptop-edit' });
+        await laptop.sync();
+        for (let round = 0; round < 3; round++)
+        {
+            await phone.sync();
+            await laptop.sync();
+        }
+
+        expect(await laptop.get('notes', id)).toEqual(await phone.get('notes', id));
+        expect(recordFiles(u, NOTES)).toHaveLength(1);
+    });
+
+    it('leaves both devices with the same record when one that was offline edits a record another deleted', async () => {
+        const u = await user();
+        const phone = device(u);
+        const laptop = device(u);
+        const id = newRecordId();
+        await phone.save('notes', id, { title: 'one' });
+        await phone.sync();
+        await laptop.sync();
+
+        await phone.save('notes', id, { title: 'two' });
+        await phone.sync();
+        await phone.remove('notes', id);
+        await phone.sync();
+        await laptop.save('notes', id, { title: 'laptop-edit' });
+        await laptop.sync();
+        for (let round = 0; round < 3; round++)
+        {
+            await phone.sync();
+            await laptop.sync();
+        }
+
+        expect(await laptop.get('notes', id)).toEqual(await phone.get('notes', id));
+        expect(recordFiles(u, NOTES)).toHaveLength(1);
     });
 
     it('lets one of two devices create the same record, and merges the other into it', async () => {
