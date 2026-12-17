@@ -10,6 +10,7 @@ import type {
 } from '../../src/sync/circle-transport.js';
 import type { EncodedSealed, EncodedSealedHistory, EncodedSealedMeta, EncodedWrappedAek } from '../../src/sync/encoding.js';
 import { SyncTransportError } from '../../src/sync/errors.js';
+import { rotationVerifier } from '../../src/sync/rotation-proof.js';
 
 const JOIN_TTL_MS = 5 * 60 * 1000;
 
@@ -38,6 +39,8 @@ interface Challenge
 export class FakeCircleServer
 {
     public commitment: string | undefined;
+    /** What a rotation's proof is checked against: set when the circle is made, and by each rotation. */
+    public rotationVerifier: string | undefined;
     /** How many times a rotation replaced the commitment. */
     public generation = 0;
     /** The earlier AEKs, sealed under the current one, once a rotation has made them. */
@@ -75,6 +78,7 @@ class FakeCircleTransport implements CircleTransport
     {
         if (this._server.commitment !== undefined) throw new Error('409: the circle exists.');
         this._server.commitment = circle.aekCommitment;
+        this._server.rotationVerifier = circle.rotationVerifier;
         this._register(circle.deviceId, circle.wrappedAek, circle.sealedMeta);
     }
 
@@ -202,6 +206,12 @@ class FakeCircleTransport implements CircleTransport
         {
             throw new SyncTransportError(409, { code: 'stale_rotation' });
         }
+        // Only a device that holds the current AEK makes the proof: being a member shows nothing about the key.
+        if (await rotationVerifier(rotation.rotationProof) !== this._server.rotationVerifier)
+        {
+            throw new SyncTransportError(403, { code: 'invalid_rotation_proof' });
+        }
+        this._server.rotationVerifier = rotation.rotationVerifier;
         this._server.commitment = rotation.aekCommitment;
         this._server.generation = rotation.generation;
         this._server.sealedHistory = rotation.sealedHistory;

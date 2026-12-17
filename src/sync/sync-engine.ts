@@ -28,6 +28,7 @@ import {
 import {
     KEYRING_COLLECTION,
     KEYRING_SCHEMA_VERSION,
+    keyringGeneration,
     keyringRecordId,
     newKeyring,
     openKeyring,
@@ -797,6 +798,7 @@ export class SyncEngine<Values extends Record<string, object>>
         }
 
         const plaintext = { ...withoutLocalOnly(record.value, c.localOnly), schemaVersion: record.schemaVersion };
+        // `_keys()` always holds the current AEK first, so the key to seal with is there.
         const { sealed, ciphertextBytes } = await sealRecord(keys[0] as CryptoKey, c.definition.id, record.id, plaintext);
         if (ciphertextBytes > limits.maxRecordBytes)
         {
@@ -934,7 +936,8 @@ export class SyncEngine<Values extends Record<string, object>>
                 throw new UnreadableRecordError(`Record ${record.id} is live but carries no ciphertext.`);
             }
             const sealed = { ciphertext: record.ciphertext, iv: record.iv, wrappedDek: record.wrappedDek };
-            const { schemaVersion, ...value } = await openRecord(keys, c.definition.id, record.id, sealed);
+            const opening = c === KEYRING ? keyringKeys(keys, record.id) : keys;
+            const { schemaVersion, ...value } = await openRecord(opening, c.definition.id, record.id, sealed);
             if (typeof schemaVersion !== 'number' || !Number.isInteger(schemaVersion) || schemaVersion < 1)
             {
                 throw new UnreadableRecordError(`Record ${record.id} carries no valid schemaVersion.`);
@@ -1071,6 +1074,18 @@ function checkedConfig(config: SyncConfig): SyncConfig
         throw new SyncProtocolError('The server\'s config has a limit that isn\'t a whole number from 1.');
     }
     return config;
+}
+
+/**
+ * The key a generation's keyring opens under: that generation's AEK alone, never an earlier one. A device that was
+ * revoked holds the earlier AEKs and may write at the keyring's fixed id, so a keyring that opened under them would
+ * hand it the identity of the circle's new key. `keys` holds the current AEK first and then each earlier one.
+ */
+function keyringKeys(keys: readonly CryptoKey[], id: string): readonly CryptoKey[]
+{
+    const generation = keyringGeneration(id);
+    const key = generation === undefined ? undefined : keys[keys.length - 1 - generation];
+    return key === undefined ? [] : [key];
 }
 
 /** Whether this device holds the keyring as the server does: a pending one may yet lose to another device's. */

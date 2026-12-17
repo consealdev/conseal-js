@@ -14,6 +14,8 @@ const DEVICE = '6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c';
 const CALLER = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
 const CHALLENGE = '4c8e1a2b3d5f47a69b0c1d2e3f4a5b6c';
 const COMMITMENT = 'n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=';
+const PROOF = 'cHJvb2YtcHJvb2YtcHJvb2YtcHJvb2YtcHJvb2YtMTI=';
+const VERIFIER = 'dmVyaWZpZXItdmVyaWZpZXItdmVyaWZpZXItMTIzNDU=';
 
 const WRAPPED: EncodedWrappedAek = { wrappedKey: 'd3JhcHBlZA==', salt: 'c2FsdA==' };
 const PUBLIC_KEY: JsonWebKey = { kty: 'EC', crv: 'P-256', x: 'eA', y: 'eQ' };
@@ -34,9 +36,9 @@ function transport(answer: (request: SentRequest) => StubAnswer): { transport: F
  */
 const ROUTES: Record<string, { call: (t: CircleTransport) => Promise<unknown>; sends: string; body?: unknown; answer: StubAnswer; member?: true }> = {
     createCircle: {
-        call: t => t.createCircle({ deviceId: DEVICE, aekCommitment: COMMITMENT, wrappedAek: WRAPPED, sealedMeta: SEALED_META }),
+        call: t => t.createCircle({ deviceId: DEVICE, aekCommitment: COMMITMENT, wrappedAek: WRAPPED, rotationVerifier: VERIFIER, sealedMeta: SEALED_META }),
         sends: `POST ${BASE}`,
-        body: { deviceId: DEVICE, aekCommitment: COMMITMENT, wrappedAek: WRAPPED, sealedMeta: SEALED_META },
+        body: { deviceId: DEVICE, aekCommitment: COMMITMENT, wrappedAek: WRAPPED, rotationVerifier: VERIFIER, sealedMeta: SEALED_META },
         answer: { status: 204 },
     },
     getCommitment: {
@@ -98,9 +100,9 @@ const ROUTES: Record<string, { call: (t: CircleTransport) => Promise<unknown>; s
         member: true,
     },
     rotateCircle: {
-        call: t => t.rotateCircle({ generation: 1, aekCommitment: COMMITMENT, wrappedAek: WRAPPED, sealedMeta: SEALED_META, sealedHistory: SEALED_HISTORY }, CALLER),
+        call: t => t.rotateCircle({ generation: 1, aekCommitment: COMMITMENT, wrappedAek: WRAPPED, rotationProof: PROOF, rotationVerifier: VERIFIER, sealedMeta: SEALED_META, sealedHistory: SEALED_HISTORY }, CALLER),
         sends: `POST ${BASE}/rotation`,
-        body: { generation: 1, aekCommitment: COMMITMENT, wrappedAek: WRAPPED, sealedMeta: SEALED_META, sealedHistory: SEALED_HISTORY },
+        body: { generation: 1, aekCommitment: COMMITMENT, wrappedAek: WRAPPED, rotationProof: PROOF, rotationVerifier: VERIFIER, sealedMeta: SEALED_META, sealedHistory: SEALED_HISTORY },
         answer: { status: 204 },
         member: true,
     },
@@ -195,9 +197,9 @@ describe('FetchCircleTransport', () => {
     it('leaves the sealed name out of a rotation that has none', async () => {
         const { transport: t, stub } = transport(() => ({ status: 204 }));
 
-        await t.rotateCircle({ generation: 3, aekCommitment: COMMITMENT, wrappedAek: WRAPPED, sealedHistory: SEALED_HISTORY }, CALLER);
+        await t.rotateCircle({ generation: 3, aekCommitment: COMMITMENT, wrappedAek: WRAPPED, rotationProof: PROOF, rotationVerifier: VERIFIER, sealedHistory: SEALED_HISTORY }, CALLER);
 
-        expect(stub.sent[0]?.body).toStrictEqual({ generation: 3, aekCommitment: COMMITMENT, wrappedAek: WRAPPED, sealedHistory: SEALED_HISTORY });
+        expect(stub.sent[0]?.body).toStrictEqual({ generation: 3, aekCommitment: COMMITMENT, wrappedAek: WRAPPED, rotationProof: PROOF, rotationVerifier: VERIFIER, sealedHistory: SEALED_HISTORY });
     });
 
     it('reads a device\'s wrapped AEK', async () => {

@@ -174,6 +174,93 @@ describe('CircleClient rotation', () => {
         expect(server.generation).toBe(1);
     });
 
+    it('takes a rotation the circle took whose answer was lost, when it is made again with the same words', async () => {
+        const { server, phone } = await circleOfTwo();
+        const honest = server.transport();
+        let lost = true;
+        const transport = rewritten(server, {
+            rotateCircle: async (rotation, callerId) => {
+                await honest.rotateCircle(rotation, callerId);
+                if (!lost) return;
+                lost = false;
+                throw new TypeError('Failed to fetch');
+            },
+        });
+        const rotating = device(server, new MemoryCircleStore(), transport);
+        await join(server, phone, rotating, 'tablet');
+        const pending = await rotating.startRotation(PASSPHRASE);
+
+        await expect(pending.confirm()).rejects.toBeInstanceOf(TypeError);
+        expect(server.generation).toBe(1);
+        expect(await rotating.generation()).toBe(0);
+        // The circle refuses the second as stale, and the commitment it holds is this rotation's own.
+        const result = await pending.confirm();
+
+        expect(result).toEqual({ generation: 1, aekCommitment: server.commitment });
+        expect(await rotating.generation()).toBe(1);
+        expect(await rotating.status()).toBe('unlocked');
+        expect(toBase64(await digest(await rawAek(rotating)))).toBe(server.commitment);
+    });
+
+    it('refuses a rotation from a member that doesn\'t hold the current key, as one that registered with the sign-in alone', async () => {
+        const { server, phone } = await circleOfTwo();
+        const commitment = server.commitment;
+        const attackerStore = new MemoryCircleStore();
+        const attacker = device(new FakeCircleServer(), attackerStore);
+        await attacker.setup(PASSPHRASE, { name: 'attacker' });
+        // A save with no join: the server can't tell a device that holds the key from one that doesn't.
+        await server.transport().saveWrappedAek((await attacker.deviceId())!, (await attackerStore.get('wrappedAek'))!, undefined);
+        const member = new CircleClient({ transport: server.transport(), store: attackerStore });
+
+        await expect((await member.startRotation(PASSPHRASE)).confirm()).rejects.toMatchObject({ status: 403, code: 'invalid_rotation_proof' });
+
+        expect(server.commitment).toBe(commitment);
+        expect(server.generation).toBe(0);
+        expect(await (await phone.startRotation(PASSPHRASE)).confirm()).toMatchObject({ generation: 1 });
+    });
+
+    it('lets a join go on from where it stopped when the key history doesn\'t arrive after the device is registered', async () => {
+        const { server, phone } = await circleOfTwo();
+        await (await phone.startRotation(PASSPHRASE)).confirm();
+        const honest = server.transport();
+        let failures = 1;
+        const transport = rewritten(server, {
+            getHistory: callerId => (failures-- > 0 ? Promise.reject(new TypeError('Failed to fetch')) : honest.getHistory(callerId)),
+        });
+        const joining = device(server, new MemoryCircleStore(), transport);
+        const session = await joining.startJoin({ name: 'tablet' });
+        const [pending] = await phone.pendingJoins();
+        await phone.approveJoin(pending!, PASSPHRASE, true);
+        await session.check();
+
+        await expect(session.finish(PASSPHRASE)).rejects.toBeInstanceOf(TypeError);
+        expect(await joining.status()).toBe('unregistered');
+        await session.finish(PASSPHRASE);
+
+        expect(await joining.status()).toBe('unlocked');
+        expect(await joining.generation()).toBe(1);
+        expect(await joining.pastAeks()).toHaveLength(1);
+        expect((await phone.devices()).map(listed => listed.name).sort()).toEqual(['phone', 'tablet']);
+    });
+
+    it('lets a recovery be made again, under the id it registered, when the key history doesn\'t arrive', async () => {
+        const { server, phone } = await circleOfTwo();
+        const pending = await phone.startRotation(PASSPHRASE);
+        await pending.confirm();
+        const honest = server.transport();
+        let failures = 1;
+        const transport = rewritten(server, {
+            getHistory: callerId => (failures-- > 0 ? Promise.reject(new TypeError('Failed to fetch')) : honest.getHistory(callerId)),
+        });
+        const tablet = device(server, new MemoryCircleStore(), transport);
+
+        await expect(tablet.recover(pending.mnemonic, 'a new passphrase')).rejects.toBeInstanceOf(TypeError);
+        await tablet.recover(pending.mnemonic, 'a new passphrase');
+
+        expect(await tablet.status()).toBe('unlocked');
+        expect([...server.devices.values()].filter(stored => !stored.revoked)).toHaveLength(2);
+    });
+
     it('leaves this device as it was when another rotation took first', async () => {
         const { server, phone } = await circleOfTwo();
         const transport = rewritten(server, {

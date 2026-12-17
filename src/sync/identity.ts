@@ -32,6 +32,15 @@ export function keyringRecordId(generation: number): string
     return `${KEYRING_RECORD_ID.slice(0, 24)}${generation.toString(16).padStart(12, '0')}`;
 }
 
+/** The generation a keyring record's id is for, or undefined for an id that `keyringRecordId` doesn't make. */
+export function keyringGeneration(id: string): number | undefined
+{
+    const group = id.slice(KEYRING_RECORD_ID.length - 12);
+    if (id.length !== KEYRING_RECORD_ID.length || !/^[0-9a-f]{12}$/.test(group)) return undefined;
+    const generation = Number.parseInt(group, 16);
+    return keyringRecordId(generation) === id ? generation : undefined;
+}
+
 export const KEYRING_SCHEMA_VERSION = 1;
 
 /** The user's identity: the same key pairs on every device in their circle. The private keys can't be exported. */

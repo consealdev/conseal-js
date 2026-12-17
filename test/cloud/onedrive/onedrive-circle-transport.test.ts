@@ -399,6 +399,8 @@ describe('OneDriveCircleTransport', () => {
                 generation,
                 aekCommitment: toBase64(crypto.getRandomValues(new Uint8Array(32))),
                 wrappedAek: { wrappedKey: 'd3JhcHBlZA==', salt: 'c2FsdA==' },
+                rotationProof: toBase64(crypto.getRandomValues(new Uint8Array(32))),
+                rotationVerifier: toBase64(crypto.getRandomValues(new Uint8Array(32))),
                 sealedHistory: { ciphertext: toBase64(crypto.getRandomValues(new Uint8Array(40))), iv: toBase64(crypto.getRandomValues(new Uint8Array(12))) },
             };
         }
@@ -623,12 +625,16 @@ describe('OneDriveCircleTransport', () => {
         it('rotates through a client: the others join again by the ceremony, and the newest words recover everything', async () => {
             const onedrive = new FakeOneDrive();
             const { phone, laptop } = await phoneAndLaptop(onedrive);
+            const oldAek = await laptop.aek();
             const before = await sealRecord(await phone.aek(), COLLECTION, RECORD, { title: 'written before' });
             const pending = await phone.startRotation(PASSPHRASE);
 
             await pending.confirm();
             const after = await sealRecord(await phone.aek(), COLLECTION, RECORD, { title: 'written after' });
 
+            // The laptop, revoked, holds the AEK it had: it opens what was written before, and nothing written after.
+            await expect(openRecord(oldAek, COLLECTION, RECORD, after.sealed)).rejects.toThrow();
+            expect(await openRecord(oldAek, COLLECTION, RECORD, before.sealed)).toEqual({ title: 'written before' });
             expect(await laptop.isRegistered()).toBe(false);
             const session = await laptop.startJoin({ name: 'laptop' });
             const join = await onlyPendingJoin(phone);
@@ -646,6 +652,23 @@ describe('OneDriveCircleTransport', () => {
                 expect(await openRecord(keys, COLLECTION, RECORD, before.sealed)).toEqual({ title: 'written before' });
                 expect(await openRecord(keys, COLLECTION, RECORD, after.sealed)).toEqual({ title: 'written after' });
             }
+        });
+
+        it('refuses the old key from a device that holds it and approves a join after a rotation: its code differs, and the key isn\'t the circle\'s', async () => {
+            const onedrive = new FakeOneDrive();
+            const { phone, laptop } = await phoneAndLaptop(onedrive);
+            await (await phone.startRotation(PASSPHRASE)).confirm();
+            const joining = device(onedrive);
+            const session = await joining.startJoin({ name: 'tablet' });
+
+            // The revoked laptop still reaches the user's storage, so nothing but the ceremony refuses it as an approver.
+            const forged = await onlyPendingJoin(laptop);
+            expect(forged.verificationCode).not.toBe(session.verificationCode);
+            await laptop.approveJoin(forged, PASSPHRASE, true);
+            await session.check();
+
+            await expect(session.finish(PASSPHRASE)).rejects.toBeInstanceOf(CommitmentMismatchError);
+            expect(await joining.status()).toBe('unregistered');
         });
 
         it('refuses the old words after a rotation, and a history that doesn\'t open under the new key', async () => {

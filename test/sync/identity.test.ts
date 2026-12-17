@@ -4,7 +4,8 @@ import { CircleClient } from '../../src/sync/circle-client.js';
 import { MemoryCircleStore } from '../../src/sync/circle-store.js';
 import { defineCollections, newRecordId } from '../../src/sync/collections.js';
 import { KeyringError, SyncTransportError } from '../../src/sync/errors.js';
-import { KEYRING_COLLECTION, KEYRING_RECORD_ID, keyringRecordId, type Identity } from '../../src/sync/identity.js';
+import { KEYRING_COLLECTION, KEYRING_RECORD_ID, keyringRecordId, newKeyring, type Identity } from '../../src/sync/identity.js';
+import { sealRecord } from '../../src/sync/record-envelope.js';
 import { MemoryRecordStore } from '../../src/sync/record-store.js';
 import { SyncEngine, type Keyring, type SyncEvent } from '../../src/sync/sync-engine.js';
 import type { SyncTransport } from '../../src/sync/sync-transport.js';
@@ -393,16 +394,21 @@ describe('SyncEngine records across a rotation of the circle\'s key', () => {
         const id = newRecordId();
         await phoneSync.save('notes', id, { title: 'before' });
         await phoneSync.sync();
-        const sealedBefore = sync.records.get(NOTES)?.get(id)?.wrappedDek;
+        const storedBefore = sync.records.get(NOTES)?.get(id);
+        const sealedBefore = storedBefore?.wrappedDek;
 
         await (await phone.startRotation(PASSPHRASE)).confirm();
         const events: SyncEvent<Collections>[] = [];
         const fresh = engine(sync, phone);
         fresh.subscribe(event => events.push(event));
+        const pushesBefore = sync.pushes.length;
         await fresh.sync();
 
         expect(await fresh.get('notes', id)).toEqual({ title: 'before' });
         expect(events.filter(event => event.type === 'unreadable')).toEqual([]);
+        // Nothing is uploaded again: the record stays as the server holds it, and only the new generation's keyring goes up.
+        expect(sync.records.get(NOTES)?.get(id)).toEqual(storedBefore);
+        expect(sync.pushes.slice(pushesBefore).map(push => push.collectionId)).toEqual([KEYRING_COLLECTION]);
 
         // Written again, the record moves to the new key: the revoked device's key no longer opens it.
         await fresh.save('notes', id, { title: 'after' });
@@ -436,6 +442,21 @@ describe('SyncEngine records across a rotation of the circle\'s key', () => {
         expect(await revoked.get('notes', before)).toEqual({ title: 'before' });
         expect(await revoked.get('notes', after)).toBeUndefined();
         expect(events).toContainEqual({ type: 'unreadable', collection: 'notes', id: after });
+    });
+
+    it('refuses a keyring that a revoked device planted at the new generation\'s id, sealed under the AEK it holds', async () => {
+        const { sync, phone, oldAek } = await rotatedCircle();
+        await (await phone.startRotation(PASSPHRASE)).confirm();
+        const id = keyringRecordId(1);
+        const { sealed } = await sealRecord(oldAek, KEYRING_COLLECTION, id, { ...await newKeyring(), schemaVersion: 1 });
+        await sync.transport().push(KEYRING_COLLECTION, [{ id, baseVersion: null, deleted: false, ...sealed }]);
+        const fresh = engine(sync, phone);
+
+        // The earlier AEKs open an earlier generation's keyring only: this one is the new key's, so it isn't the user's.
+        await expect(fresh.identity()).rejects.toBeInstanceOf(KeyringError);
+
+        // The planted record stays on the server: no identity was made over it.
+        expect(sync.records.get(KEYRING_COLLECTION)?.get(id)?.wrappedDek).toBe(sealed.wrappedDek);
     });
 
     it('opens every record on a device that recovers with the newest words', async () => {

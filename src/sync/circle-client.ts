@@ -33,12 +33,14 @@ import {
     JoinExpiredError,
     KeyHistoryError,
     LockedError,
+    SyncTransportError,
     WrongPassphraseError,
 } from './errors.js';
 import { JoinSession } from './join-session.js';
 import { openHistory, sealHistory, type HistoryEntry } from './key-history.js';
 import { sealPassphraseCheck } from './passphrase-check.js';
 import { PendingRotation } from './rotation.js';
+import { rotationProof, rotationVerifier } from './rotation-proof.js';
 
 /** How long a join request can wait for approval, by the server's clock. conseal's `authorizeJoin` enforces the same. */
 const JOIN_TTL_MS = 5 * 60 * 1000;
@@ -134,6 +136,8 @@ export class CircleClient
     private readonly _aekInMemory: boolean;
     /** The current AEK first, then the earlier ones, newest first. */
     private _held: HeldAek[] | undefined;
+    /** The id a recovery registered this device under while it holds no keys yet, for a recovery called again. */
+    private _registeredByRecovery: string | undefined;
 
     constructor(options: CircleClientOptions)
     {
@@ -198,6 +202,7 @@ export class CircleClient
             deviceId,
             aekCommitment: commitment,
             wrappedAek: encodeWrappedAek(wrappedAEK),
+            rotationVerifier: await rotationVerifier(await rotationProof(aek)),
             sealedMeta: await sealDeviceMeta(aek, deviceId, deviceMeta),
         });
         await this._keep(deviceId, secretKey, wrappedAEK, aek, commitment, NO_HISTORY);
@@ -367,7 +372,7 @@ export class CircleClient
         }
 
         // Keep this device's id while the server still knows it, so a recovery doesn't leave a stale entry.
-        const existing = await this.deviceId();
+        const existing = await this.deviceId() ?? this._registeredByRecovery;
         const deviceId = existing !== undefined && await this._transport.getWrappedAek(existing) !== undefined
             ? existing
             : crypto.randomUUID();
@@ -375,7 +380,10 @@ export class CircleClient
         const wrapped = await wrapKey(newPassphrase, aek, secretKey);
 
         await this._transport.saveWrappedAek(deviceId, encodeWrappedAek(wrapped), await sealDeviceMeta(aek, deviceId, deviceMeta));
+        // Registered, but holding nothing until the key history is read: a call again after that fails reuses the id.
+        this._registeredByRecovery = deviceId;
         await this._keep(deviceId, secretKey, wrapped, aek, commitment, await this._circleHistory(deviceId, aek));
+        this._registeredByRecovery = undefined;
 
         if (options.revokeOtherDevices)
         {
@@ -408,6 +416,7 @@ export class CircleClient
         }
         const { request, ephemeralPrivateKey, verificationCode } = await createJoinRequest(fromBase64(aekCommitment));
         const { challengeId } = await this._transport.createJoin(request);
+        let saved: { wrapped: WrappedAEK; secretKey: Uint8Array } | undefined;
 
         return new JoinSession({
             transport: this._transport,
@@ -417,10 +426,17 @@ export class CircleClient
             aekCommitment,
             ephemeralPrivateKey,
             complete: async (wrapped, secretKey, passphrase) => {
-                const aek = await unwrapAek(passphrase, wrapped, secretKey);
-                const sealedMeta = await sealDeviceMeta(aek, request.deviceId, deviceMeta);
-                await this._transport.saveWrappedAek(request.deviceId, encodeWrappedAek(wrapped), sealedMeta, challengeId);
-                await this._keep(request.deviceId, secretKey, wrapped, aek, aekCommitment, await this._circleHistory(request.deviceId, aek));
+                // The save consumes the join request, so a finish that failed after it (on the key history) goes on from
+                // there with what the circle holds for this device.
+                const kept = saved ?? { wrapped, secretKey };
+                const aek = await unwrapAek(passphrase, kept.wrapped, kept.secretKey);
+                if (saved === undefined)
+                {
+                    const sealedMeta = await sealDeviceMeta(aek, request.deviceId, deviceMeta);
+                    await this._transport.saveWrappedAek(request.deviceId, encodeWrappedAek(wrapped), sealedMeta, challengeId);
+                    saved = kept;
+                }
+                await this._keep(request.deviceId, kept.secretKey, kept.wrapped, aek, aekCommitment, await this._circleHistory(request.deviceId, aek));
             },
         });
     }
@@ -552,13 +568,24 @@ export class CircleClient
 
         return new PendingRotation(mnemonic, async () => {
             const sealedHistory = await sealHistory(next, earlier);
-            await this._transport.rotateCircle({
-                generation: generation + 1,
-                aekCommitment: commitment,
-                wrappedAek: encodeWrappedAek(wrappedAEK),
-                sealedMeta: await sealDeviceMeta(next, deviceId, meta),
-                sealedHistory,
-            }, deviceId);
+            try
+            {
+                await this._transport.rotateCircle({
+                    generation: generation + 1,
+                    aekCommitment: commitment,
+                    wrappedAek: encodeWrappedAek(wrappedAEK),
+                    rotationProof: await rotationProof(current),
+                    rotationVerifier: await rotationVerifier(await rotationProof(next)),
+                    sealedMeta: await sealDeviceMeta(next, deviceId, meta),
+                    sealedHistory,
+                }, deviceId);
+            }
+            catch (error)
+            {
+                // A rotation the circle took whose answer was lost is refused as stale when it is sent again. It is
+                // this one when the circle's commitment is this rotation's, which no other rotation has.
+                if (!isStaleRotation(error) || await this._transport.getCommitment() !== commitment) throw error;
+            }
             await this._keep(deviceId, secretKey, wrappedAEK, next, commitment, { sealed: sealedHistory, entries: earlier });
             return { generation: generation + 1, aekCommitment: commitment };
         });
@@ -744,4 +771,10 @@ function asWrongPassphrase(error: unknown): unknown
         return new WrongPassphraseError('The passphrase doesn\'t open this device\'s key.');
     }
     return error;
+}
+
+/** Whether the circle refused a rotation as out of turn: its generation isn't the one before the rotation's. */
+function isStaleRotation(error: unknown): boolean
+{
+    return error instanceof SyncTransportError && error.status === 409 && error.code === 'stale_rotation';
 }
