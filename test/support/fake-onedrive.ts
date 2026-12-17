@@ -76,6 +76,7 @@ export class FakeOneDrive
     private readonly _lateFailures = new Map<string, Answer[]>();
     private _epoch = 0;
     private _counter = 0;
+    private _rootId = 'approot';
 
     public readonly fetch: FetchFunction = async (url, init) => {
         const method = (init.method ?? 'GET').toUpperCase();
@@ -155,6 +156,14 @@ export class FakeOneDrive
         this._delete(path.toLowerCase());
     }
 
+    /** Deletes the app's own folder, as the user would in OneDrive: OneDrive makes it again, empty, with an id of its own. */
+    public replaceAppFolder(): void
+    {
+        for (const key of [...this._items.keys()]) this._delete(key);
+        this._counter++;
+        this._rootId = `approot-${this._counter}`;
+    }
+
     private _route(method: string, url: string): Route | undefined
     {
         const { pathname } = new URL(url);
@@ -166,8 +175,8 @@ export class FakeOneDrive
             if (delta?.[1] !== undefined) return method === 'GET' ? { kind: 'GET delta', id: delta[1] } : undefined;
             const children = /^([^/]+)\/children$/.exec(rest);
             if (children?.[1] === undefined || method !== 'POST') return undefined;
-            // A folder is made under its parent's id: the app folder's is `approot`.
-            const parent = children[1] === 'approot' ? '' : [...this._items.values()].find(item => item.id === children[1])?.path;
+            // A folder is made under its parent's id: the app folder's is `approot`, or what it became once it was deleted.
+            const parent = children[1] === this._rootId ? '' : [...this._items.values()].find(item => item.id === children[1])?.path;
             return parent === undefined ? undefined : { kind: 'POST children', path: parent, byId: true };
         }
         if (!pathname.startsWith(base)) return undefined;
@@ -222,7 +231,7 @@ export class FakeOneDrive
             case 'GET content':
                 return item?.kind === 'file' ? { status: 200, bytes: item.bytes.slice() } : graphError(404, 'itemNotFound');
             case 'GET item':
-                return route.path === '' ? { status: 200, body: { id: 'approot', name: 'App', size: 0, lastModifiedDateTime: this._time(), eTag: '"root"' } }
+                return route.path === '' ? { status: 200, body: { id: this._rootId, name: 'App', size: 0, lastModifiedDateTime: this._time(), eTag: '"root"' } }
                     : item === undefined ? graphError(404, 'itemNotFound') : { status: 200, body: itemJson(item) };
             case 'DELETE item':
                 if (item === undefined) return graphError(404, 'itemNotFound');

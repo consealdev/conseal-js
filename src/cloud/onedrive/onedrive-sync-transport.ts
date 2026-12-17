@@ -227,7 +227,7 @@ export class OneDriveSyncTransport implements SyncTransport
         catch (error)
         {
             if (!isConflict(error)) throw error;
-            return { id: item.id, status: 409, current: await this._currentRecord(folder, item.id) ?? null };
+            return this._conflict(folder, item);
         }
 
         // OneDrive refuses a file that is there, not a number whose file was deleted when a newer version replaced it: a
@@ -238,13 +238,26 @@ export class OneDriveSyncTransport implements SyncTransport
         if (versions.some(other => other > version))
         {
             await this._deleteQuietly(path);
-            return { id: item.id, status: 409, current: await this._currentRecord(folder, item.id) ?? null };
+            return this._conflict(folder, item);
         }
 
         for (const older of versions.filter(other => other < version)) await this._deleteQuietly(recordPath(folder, item.id, older));
         // The blobs go only once the tombstone is written and found current: a write that conflicted may be to a live record.
         if (item.deleted) await this._deleteBlobs(folder, item.id, files);
         return { id: item.id, status: 200, version: String(version) };
+    }
+
+    /**
+     * The answer to a write that lost: the record's current version. A delete that finds a tombstone current is one that
+     * was sent again, or another device's: its tombstone may be written with the record's blobs still there, since
+     * deleting them is a call after it that can fail, and a delete that conflicts is not sent again, so the blobs are
+     * deleted here, and a failure to delete one throws, so the engine tries again with the next sync.
+     */
+    private async _conflict(folder: string, item: PushItem): Promise<PushResult>
+    {
+        const current = await this._currentRecord(folder, item.id) ?? null;
+        if (item.deleted && current?.deletedAt) await this._deleteBlobs(folder, item.id, await this._client.list(`${folder}/${item.id}`));
+        return { id: item.id, status: 409, current };
     }
 
     /** Deletes a version this transport replaced. A failure leaves a file the next write deletes, so it doesn't fail the push. */

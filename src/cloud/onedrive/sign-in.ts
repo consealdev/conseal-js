@@ -193,8 +193,8 @@ export async function finishOneDriveSignIn(app: OneDriveApp, returnUrl: string |
  * refresh token, which replaces the old one, with the same 24 hours it had left.
  *
  * @throws SyncTransportError with status 401, code `invalid_grant`, when Microsoft no longer accepts the refresh token:
- * the 24 hours of a browser app's refresh token are over, or the user removed the app, and has to sign in again. Any
- * other answer that isn't a success throws it with Microsoft's status.
+ * the 24 hours of a browser app's refresh token are over, or Microsoft wants the user to sign in, and the app signs in
+ * again. Any other answer that isn't a success throws it with Microsoft's status.
  * @throws SyncProtocolError when Microsoft's answer carries no access token.
  * @throws DOMException named `TimeoutError` when Microsoft doesn't answer within a minute.
  */
