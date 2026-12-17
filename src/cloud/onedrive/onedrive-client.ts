@@ -250,7 +250,7 @@ export class OneDriveClient
         return this._createFoldersUnder(await this._appFolder(), path);
     }
 
-    /** The app folder's id, which is read once and kept. */
+    /** The app folder's id, which is read once and kept until `_createFolders` finds it stale. */
     private async _appFolder(): Promise<string>
     {
         this._appFolderId ??= idOf(await this._json('GET', `${APP_FOLDER}?$select=id`, 'GET item'), 'GET item');
