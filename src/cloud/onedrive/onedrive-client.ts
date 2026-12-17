@@ -236,8 +236,30 @@ export class OneDriveClient
      */
     private async _createFolders(path: string): Promise<string>
     {
+        const kept = this._appFolderId;
+        try
+        {
+            return await this._createFoldersUnder(await this._appFolder(), path);
+        }
+        catch (error)
+        {
+            // An id kept from before the user deleted the app's own folder: OneDrive made a new one, with an id of its own.
+            if (kept === undefined || !isNotFound(error)) throw error;
+        }
+        this._appFolderId = undefined;
+        return this._createFoldersUnder(await this._appFolder(), path);
+    }
+
+    /** The app folder's id, which is read once and kept. */
+    private async _appFolder(): Promise<string>
+    {
         this._appFolderId ??= idOf(await this._json('GET', `${APP_FOLDER}?$select=id`, 'GET item'), 'GET item');
-        let parentId = this._appFolderId;
+        return this._appFolderId;
+    }
+
+    private async _createFoldersUnder(appFolderId: string, path: string): Promise<string>
+    {
+        let parentId = appFolderId;
         let parentPath = '';
         for (const name of path.split('/'))
         {
