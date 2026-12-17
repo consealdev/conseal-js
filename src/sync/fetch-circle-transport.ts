@@ -2,13 +2,15 @@
 
 import type { JoinRequest } from '../core/index.js';
 import type {
+    CircleHistory,
     CircleTransport,
     JoinStatus,
     NewCircle,
+    NewRotation,
     PendingJoinRequest,
     StoredDevice,
 } from './circle-transport.js';
-import type { EncodedSealed, EncodedSealedMeta, EncodedWrappedAek } from './encoding.js';
+import type { EncodedSealed, EncodedSealedHistory, EncodedSealedMeta, EncodedWrappedAek } from './encoding.js';
 import { SyncProtocolError, SyncTransportError } from './errors.js';
 import {
     DEVICE_HEADER,
@@ -132,6 +134,19 @@ export class FetchCircleTransport implements CircleTransport
         await this._client.send('DELETE', devicePath(deviceId), undefined, naming(callerId));
     }
 
+    public async rotateCircle(rotation: NewRotation, callerId: string): Promise<void>
+    {
+        await this._client.send('POST', '/rotation', rotation, naming(callerId));
+    }
+
+    public async getHistory(callerId: string): Promise<CircleHistory>
+    {
+        const body = await this._client.send('GET', '/history', undefined, naming(callerId));
+        const generation = field(body, 'generation', isCount);
+        const sealedHistory = optionalField(body, 'sealedHistory', isObject) as EncodedSealedHistory | undefined;
+        return { generation, sealedHistory };
+    }
+
     /** Reads a route, or returns undefined when the server answers with one of the `absent` codes: nothing to read. */
     private async _readUnlessAbsent<T>(path: string, absent: readonly string[], read: (body: unknown) => T): Promise<T | undefined>
     {
@@ -153,6 +168,11 @@ export class FetchCircleTransport implements CircleTransport
 function naming(callerId: string): Record<string, string>
 {
     return { [DEVICE_HEADER]: callerId };
+}
+
+function isCount(value: unknown): value is number
+{
+    return typeof value === 'number' && Number.isInteger(value) && value >= 0;
 }
 
 function devicePath(deviceId: string): string

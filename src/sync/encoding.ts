@@ -27,6 +27,16 @@ export interface EncodedSealedMeta
     iv: string;
 }
 
+/**
+ * The AEKs the circle held before its current one, sealed under the current one (see `sealHistory`), in a form JSON can
+ * carry. Binary fields are standard base64.
+ */
+export interface EncodedSealedHistory
+{
+    ciphertext: string;
+    iv: string;
+}
+
 export function encodeWrappedAek(wrapped: WrappedAEK): EncodedWrappedAek
 {
     return { wrappedKey: toBase64(wrapped.wrappedKey), salt: toBase64(wrapped.salt) };

@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { DropboxCircleTransport } from '../../../src/cloud/dropbox/dropbox-circle-transport.js';
+import { toBase64 } from '../../../src/core/index.js';
 import { CircleClient, type PendingJoin } from '../../../src/sync/circle-client.js';
 import { MemoryCircleStore } from '../../../src/sync/circle-store.js';
-import { SyncTransportError } from '../../../src/sync/errors.js';
+import type { NewRotation } from '../../../src/sync/circle-transport.js';
+import { historyFileStem } from '../../../src/sync/cloud-files.js';
+import { CommitmentMismatchError, KeyHistoryError, SyncTransportError } from '../../../src/sync/errors.js';
+import { openRecord, sealRecord } from '../../../src/sync/record-envelope.js';
 import { FakeDropbox } from '../../support/fake-dropbox.js';
 
 const PASSPHRASE = 'correct horse battery staple';
@@ -312,5 +316,263 @@ describe('DropboxCircleTransport', () => {
         expect(recovered.aekCommitment).toBe(aekCommitment);
         expect(await phone.isRegistered()).toBe(false);
         expect((await replacement.devices()).map(d => d.deviceId)).toEqual([recovered.deviceId]);
+    });
+
+    describe('rotating the circle\'s key', () => {
+        const COLLECTION = '7f3a9c21';
+        const RECORD = '3b2f6c1e-8d4a-4f0b-9c7e-5a1d2e3f4b6c';
+
+        /** A rotation the transport can take, with a commitment of its own: the server can't open what it carries. */
+        function rotation(generation: number): NewRotation
+        {
+            return {
+                generation,
+                aekCommitment: toBase64(crypto.getRandomValues(new Uint8Array(32))),
+                wrappedAek: { wrappedKey: 'd3JhcHBlZA==', salt: 'c2FsdA==' },
+                rotationProof: toBase64(crypto.getRandomValues(new Uint8Array(32))),
+                rotationVerifier: toBase64(crypto.getRandomValues(new Uint8Array(32))),
+                sealedHistory: { ciphertext: toBase64(crypto.getRandomValues(new Uint8Array(40))), iv: toBase64(crypto.getRandomValues(new Uint8Array(12))) },
+            };
+        }
+
+        function historyFile(next: NewRotation): string
+        {
+            return `${FOLDER}/circle/history/${historyFileStem(next.aekCommitment)}.json`;
+        }
+
+        function commitmentFile(dropbox: FakeDropbox): { aekCommitment: string; generation: number }
+        {
+            return JSON.parse(text(dropbox.read(`${FOLDER}/circle/commitment.json`))) as { aekCommitment: string; generation: number };
+        }
+
+        it('writes the commitment with generation 0, and gives no history for a circle that was never rotated', async () => {
+            const dropbox = new FakeDropbox();
+            const phone = device(dropbox);
+            await phone.setup(PASSPHRASE, { name: 'phone' });
+
+            expect(commitmentFile(dropbox).generation).toBe(0);
+            expect(await transport(dropbox).getHistory((await phone.deviceId())!)).toEqual({ generation: 0, sealedHistory: undefined });
+        });
+
+        it('replaces the commitment and the generation, keeps the history in a file named for the commitment, and removes every other device and join', async () => {
+            const dropbox = new FakeDropbox();
+            const { phone, laptop } = await phoneAndLaptop(dropbox);
+            await device(dropbox).startJoin({ name: 'tablet' });
+            const next = rotation(1);
+            const phoneId = (await phone.deviceId())!;
+
+            await transport(dropbox).rotateCircle(next, phoneId);
+
+            expect(commitmentFile(dropbox)).toEqual({ aekCommitment: next.aekCommitment, generation: 1 });
+            expect(await transport(dropbox).getCommitment()).toBe(next.aekCommitment);
+            expect(dropbox.files(`${FOLDER}/circle`)).toEqual([
+                `${FOLDER}/circle/commitment.json`,
+                historyFile(next),
+                `${FOLDER}/circle/devices/${phoneId}.json`,
+            ].sort());
+            expect(await transport(dropbox).getWrappedAek(phoneId)).toEqual(next.wrappedAek);
+            expect(await transport(dropbox).getWrappedAek((await laptop.deviceId())!)).toBeUndefined();
+            expect(await transport(dropbox).getHistory(phoneId)).toEqual({ generation: 1, sealedHistory: next.sealedHistory });
+        });
+
+        it('keeps the caller\'s sealed name and the time it joined', async () => {
+            const dropbox = new FakeDropbox();
+            const { phone } = await phoneAndLaptop(dropbox);
+            const phoneId = (await phone.deviceId())!;
+            const path = `${FOLDER}/circle/devices/${phoneId}.json`;
+            const before = JSON.parse(text(dropbox.read(path))) as { sealedMeta: unknown; registeredAt: string };
+
+            await transport(dropbox).rotateCircle(rotation(1), phoneId);
+
+            const after = JSON.parse(text(dropbox.read(path))) as { sealedMeta: unknown; registeredAt: string };
+            expect(after.sealedMeta).toEqual(before.sealedMeta);
+            expect(after.registeredAt).toBe(before.registeredAt);
+        });
+
+        it('refuses a rotation that doesn\'t name the next generation, and writes nothing', async () => {
+            const dropbox = new FakeDropbox();
+            const { phone } = await phoneAndLaptop(dropbox);
+            const before = dropbox.files(`${FOLDER}/circle`);
+
+            for (const generation of [0, 2, 7])
+            {
+                expect(await statusOf(transport(dropbox).rotateCircle(rotation(generation), (await phone.deviceId())!)))
+                    .toEqual({ status: 409, code: 'stale_rotation' });
+            }
+
+            expect(dropbox.files(`${FOLDER}/circle`)).toEqual(before);
+            expect(commitmentFile(dropbox).generation).toBe(0);
+        });
+
+        it('refuses a rotation from a device the circle doesn\'t have, and writes nothing', async () => {
+            const dropbox = new FakeDropbox();
+            await phoneAndLaptop(dropbox);
+            const before = dropbox.files(`${FOLDER}/circle`);
+
+            expect(await statusOf(transport(dropbox).rotateCircle(rotation(1), crypto.randomUUID())))
+                .toEqual({ status: 403, code: 'unknown_device' });
+            expect(await statusOf(transport(dropbox).getHistory(crypto.randomUUID()))).toEqual({ status: 403, code: 'unknown_device' });
+
+            expect(dropbox.files(`${FOLDER}/circle`)).toEqual(before);
+        });
+
+        it('refuses a rotation on an account with no circle, whose devices it can\'t know', async () => {
+            const dropbox = new FakeDropbox();
+
+            expect(await statusOf(transport(dropbox).rotateCircle(rotation(1), crypto.randomUUID())))
+                .toEqual({ status: 403, code: 'unknown_device' });
+        });
+
+        it('lets one of two rotations that start together take, and leaves the other a stale rotation', async () => {
+            const dropbox = new FakeDropbox();
+            const { phone, laptop } = await phoneAndLaptop(dropbox);
+            const [a, b] = [rotation(1), rotation(1)];
+
+            const results = await Promise.allSettled([
+                transport(dropbox).rotateCircle(a, (await phone.deviceId())!),
+                transport(dropbox).rotateCircle(b, (await laptop.deviceId())!),
+            ]);
+
+            const taken = results.filter(result => result.status === 'fulfilled');
+            const refused = results.filter(result => result.status === 'rejected');
+            expect(taken).toHaveLength(1);
+            expect(refused).toHaveLength(1);
+            expect(refused[0]).toMatchObject({ reason: { status: 409, code: 'stale_rotation' } });
+            const winner = commitmentFile(dropbox).aekCommitment === a.aekCommitment ? a : b;
+            const winnerId = winner === a ? (await phone.deviceId())! : (await laptop.deviceId())!;
+            expect(await transport(dropbox).getHistory(winnerId)).toEqual({ generation: 1, sealedHistory: winner.sealedHistory });
+        });
+
+        it('goes on from the commitment when the same rotation is sent again, which finishes what a cut-short one left', async () => {
+            const dropbox = new FakeDropbox();
+            const { phone, laptop } = await phoneAndLaptop(dropbox);
+            const next = rotation(1);
+            const phoneId = (await phone.deviceId())!;
+            await transport(dropbox).rotateCircle(next, phoneId);
+            // As if the first call stopped after the commitment: another device's file and a join are still there.
+            dropbox.write(`${FOLDER}/circle/devices/${await laptop.deviceId()}.json`, new TextEncoder().encode(JSON.stringify({ wrappedAek: { wrappedKey: 'AA==', salt: 'AA==' } })));
+            dropbox.write(`${FOLDER}/circle/joins/${'0'.repeat(32)}.json`, new TextEncoder().encode('{}'));
+
+            await transport(dropbox).rotateCircle(next, phoneId);
+
+            expect(dropbox.files(`${FOLDER}/circle`)).toEqual([
+                `${FOLDER}/circle/commitment.json`,
+                historyFile(next),
+                `${FOLDER}/circle/devices/${phoneId}.json`,
+            ].sort());
+            expect(commitmentFile(dropbox)).toEqual({ aekCommitment: next.aekCommitment, generation: 1 });
+        });
+
+        it('refuses another rotation for the generation that took', async () => {
+            const dropbox = new FakeDropbox();
+            const { phone } = await phoneAndLaptop(dropbox);
+            const phoneId = (await phone.deviceId())!;
+            const first = rotation(1);
+            await transport(dropbox).rotateCircle(first, phoneId);
+
+            expect(await statusOf(transport(dropbox).rotateCircle(rotation(1), phoneId))).toEqual({ status: 409, code: 'stale_rotation' });
+
+            expect(commitmentFile(dropbox).aekCommitment).toBe(first.aekCommitment);
+            expect(dropbox.files(`${FOLDER}/circle/history`)).toEqual([historyFile(first)]);
+        });
+
+        it('keeps one history file: a rotation that took deletes the earlier ones', async () => {
+            const dropbox = new FakeDropbox();
+            const { phone } = await phoneAndLaptop(dropbox);
+            const phoneId = (await phone.deviceId())!;
+            await transport(dropbox).rotateCircle(rotation(1), phoneId);
+            const second = rotation(2);
+
+            await transport(dropbox).rotateCircle(second, phoneId);
+
+            expect(dropbox.files(`${FOLDER}/circle/history`)).toEqual([historyFile(second)]);
+            expect(await transport(dropbox).getHistory(phoneId)).toEqual({ generation: 2, sealedHistory: second.sealedHistory });
+        });
+
+        it('gives no history while the commitment names a generation whose history file isn\'t there', async () => {
+            const dropbox = new FakeDropbox();
+            const { phone } = await phoneAndLaptop(dropbox);
+            const next = rotation(1);
+            await transport(dropbox).rotateCircle(next, (await phone.deviceId())!);
+
+            dropbox.remove(historyFile(next));
+
+            expect(await transport(dropbox).getHistory((await phone.deviceId())!)).toEqual({ generation: 1, sealedHistory: undefined });
+        });
+
+        it('gives no history from a file written for another generation', async () => {
+            const dropbox = new FakeDropbox();
+            const { phone } = await phoneAndLaptop(dropbox);
+            const next = rotation(1);
+            await transport(dropbox).rotateCircle(next, (await phone.deviceId())!);
+
+            dropbox.write(historyFile(next), new TextEncoder().encode(JSON.stringify({ generation: 5, sealedHistory: next.sealedHistory })));
+
+            expect(await transport(dropbox).getHistory((await phone.deviceId())!)).toEqual({ generation: 1, sealedHistory: undefined });
+        });
+
+        it('rotates through a client: the others join again by the ceremony, and the newest words recover everything', async () => {
+            const dropbox = new FakeDropbox();
+            const { phone, laptop } = await phoneAndLaptop(dropbox);
+            const oldAek = await laptop.aek();
+            const before = await sealRecord(await phone.aek(), COLLECTION, RECORD, { title: 'written before' });
+            const pending = await phone.startRotation(PASSPHRASE);
+
+            await pending.confirm();
+            const after = await sealRecord(await phone.aek(), COLLECTION, RECORD, { title: 'written after' });
+
+            // The laptop, revoked, holds the AEK it had: it opens what was written before, and nothing written after.
+            await expect(openRecord(oldAek, COLLECTION, RECORD, after.sealed)).rejects.toThrow();
+            expect(await openRecord(oldAek, COLLECTION, RECORD, before.sealed)).toEqual({ title: 'written before' });
+            expect(await laptop.isRegistered()).toBe(false);
+            const session = await laptop.startJoin({ name: 'laptop' });
+            const join = await onlyPendingJoin(phone);
+            expect(join.verificationCode).toBe(session.verificationCode);
+            await phone.approveJoin(join, PASSPHRASE, true);
+            await session.check();
+            await session.finish(PASSPHRASE);
+            const recovered = device(dropbox);
+            await recovered.recover(pending.mnemonic, 'a new passphrase');
+
+            for (const client of [laptop, recovered])
+            {
+                expect(await client.generation()).toBe(1);
+                const keys = [await client.aek(), ...await client.pastAeks()];
+                expect(await openRecord(keys, COLLECTION, RECORD, before.sealed)).toEqual({ title: 'written before' });
+                expect(await openRecord(keys, COLLECTION, RECORD, after.sealed)).toEqual({ title: 'written after' });
+            }
+        });
+
+        it('refuses the old key from a device that holds it and approves a join after a rotation: its code differs, and the key isn\'t the circle\'s', async () => {
+            const dropbox = new FakeDropbox();
+            const { phone, laptop } = await phoneAndLaptop(dropbox);
+            await (await phone.startRotation(PASSPHRASE)).confirm();
+            const joining = device(dropbox);
+            const session = await joining.startJoin({ name: 'tablet' });
+
+            // The revoked laptop still reaches the user's storage, so nothing but the ceremony refuses it as an approver.
+            const forged = await onlyPendingJoin(laptop);
+            expect(forged.verificationCode).not.toBe(session.verificationCode);
+            await laptop.approveJoin(forged, PASSPHRASE, true);
+            await session.check();
+
+            await expect(session.finish(PASSPHRASE)).rejects.toBeInstanceOf(CommitmentMismatchError);
+            expect(await joining.status()).toBe('unregistered');
+        });
+
+        it('refuses the old words after a rotation, and a history that doesn\'t open under the new key', async () => {
+            const dropbox = new FakeDropbox();
+            const phone = device(dropbox);
+            const { mnemonic } = await phone.setup(PASSPHRASE, { name: 'phone' });
+            const pending = await phone.startRotation(PASSPHRASE);
+            await pending.confirm();
+
+            await expect(device(dropbox).recover(mnemonic, 'a new passphrase')).rejects.toBeInstanceOf(CommitmentMismatchError);
+
+            const path = dropbox.files(`${FOLDER}/circle/history`)[0]!;
+            const file = JSON.parse(text(dropbox.read(path))) as { generation: number; sealedHistory: { ciphertext: string; iv: string } };
+            dropbox.write(path, new TextEncoder().encode(JSON.stringify({ ...file, sealedHistory: { ...file.sealedHistory, iv: toBase64(new Uint8Array(12)) } })));
+            await expect(device(dropbox).recover(pending.mnemonic, 'a new passphrase')).rejects.toBeInstanceOf(KeyHistoryError);
+        });
     });
 });

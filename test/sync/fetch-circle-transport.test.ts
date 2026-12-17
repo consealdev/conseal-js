@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { CircleClient } from '../../src/sync/circle-client.js';
 import { MemoryCircleStore } from '../../src/sync/circle-store.js';
 import type { CircleTransport } from '../../src/sync/circle-transport.js';
-import type { EncodedSealed, EncodedSealedMeta, EncodedWrappedAek } from '../../src/sync/encoding.js';
+import type { EncodedSealed, EncodedSealedHistory, EncodedSealedMeta, EncodedWrappedAek } from '../../src/sync/encoding.js';
 import { DeviceNotRegisteredError, SyncProtocolError, SyncTransportError } from '../../src/sync/errors.js';
 import { FetchCircleTransport } from '../../src/sync/fetch-circle-transport.js';
 import { errorAnswer, stubFetch, type SentRequest, type StubAnswer, type StubFetch } from '../support/stub-fetch.js';
@@ -14,11 +14,14 @@ const DEVICE = '6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c';
 const CALLER = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
 const CHALLENGE = '4c8e1a2b3d5f47a69b0c1d2e3f4a5b6c';
 const COMMITMENT = 'n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=';
+const PROOF = 'cHJvb2YtcHJvb2YtcHJvb2YtcHJvb2YtcHJvb2YtMTI=';
+const VERIFIER = 'dmVyaWZpZXItdmVyaWZpZXItdmVyaWZpZXItMTIzNDU=';
 
 const WRAPPED: EncodedWrappedAek = { wrappedKey: 'd3JhcHBlZA==', salt: 'c2FsdA==' };
 const PUBLIC_KEY: JsonWebKey = { kty: 'EC', crv: 'P-256', x: 'eA', y: 'eQ' };
 const SEALED: EncodedSealed = { ciphertext: 'c2VhbGVk', iv: 'aXY=', ephemeralPublicKey: PUBLIC_KEY };
 const SEALED_META: EncodedSealedMeta = { ciphertext: 'bmFtZQ==', iv: 'aXY=' };
+const SEALED_HISTORY: EncodedSealedHistory = { ciphertext: 'aGlzdG9yeQ==', iv: 'aXY=' };
 const REQUEST: JoinRequest = { deviceId: DEVICE, ephemeralPublicKey: PUBLIC_KEY, createdAt: '2026-10-14T12:00:00.000Z' };
 
 function transport(answer: (request: SentRequest) => StubAnswer): { transport: FetchCircleTransport; stub: StubFetch }
@@ -33,9 +36,9 @@ function transport(answer: (request: SentRequest) => StubAnswer): { transport: F
  */
 const ROUTES: Record<string, { call: (t: CircleTransport) => Promise<unknown>; sends: string; body?: unknown; answer: StubAnswer; member?: true }> = {
     createCircle: {
-        call: t => t.createCircle({ deviceId: DEVICE, aekCommitment: COMMITMENT, wrappedAek: WRAPPED, sealedMeta: SEALED_META }),
+        call: t => t.createCircle({ deviceId: DEVICE, aekCommitment: COMMITMENT, wrappedAek: WRAPPED, rotationVerifier: VERIFIER, sealedMeta: SEALED_META }),
         sends: `POST ${BASE}`,
-        body: { deviceId: DEVICE, aekCommitment: COMMITMENT, wrappedAek: WRAPPED, sealedMeta: SEALED_META },
+        body: { deviceId: DEVICE, aekCommitment: COMMITMENT, wrappedAek: WRAPPED, rotationVerifier: VERIFIER, sealedMeta: SEALED_META },
         answer: { status: 204 },
     },
     getCommitment: {
@@ -96,6 +99,19 @@ const ROUTES: Record<string, { call: (t: CircleTransport) => Promise<unknown>; s
         answer: { status: 204 },
         member: true,
     },
+    rotateCircle: {
+        call: t => t.rotateCircle({ generation: 1, aekCommitment: COMMITMENT, wrappedAek: WRAPPED, rotationProof: PROOF, rotationVerifier: VERIFIER, sealedMeta: SEALED_META, sealedHistory: SEALED_HISTORY }, CALLER),
+        sends: `POST ${BASE}/rotation`,
+        body: { generation: 1, aekCommitment: COMMITMENT, wrappedAek: WRAPPED, rotationProof: PROOF, rotationVerifier: VERIFIER, sealedMeta: SEALED_META, sealedHistory: SEALED_HISTORY },
+        answer: { status: 204 },
+        member: true,
+    },
+    getHistory: {
+        call: t => t.getHistory(CALLER),
+        sends: `GET ${BASE}/history`,
+        answer: { status: 200, body: { generation: 1, sealedHistory: SEALED_HISTORY } },
+        member: true,
+    },
 };
 
 const MEMBER_ROUTES = Object.keys(ROUTES).filter(name => ROUTES[name]?.member);
@@ -153,6 +169,37 @@ describe('FetchCircleTransport', () => {
         const { transport: t } = transport(() => ({ status: 404, body: 'Not Found' }));
 
         await expect(t.getCommitment()).rejects.toMatchObject({ status: 404, code: undefined });
+    });
+
+    it('reads the circle\'s generation and its sealed key history', async () => {
+        const { transport: t } = transport(() => ({ status: 200, body: { generation: 2, sealedHistory: SEALED_HISTORY } }));
+
+        expect(await t.getHistory(CALLER)).toEqual({ generation: 2, sealedHistory: SEALED_HISTORY });
+    });
+
+    it('reads no sealed history for a circle that was never rotated', async () => {
+        const { transport: t } = transport(() => ({ status: 200, body: { generation: 0, sealedHistory: null } }));
+
+        expect(await t.getHistory(CALLER)).toEqual({ generation: 0, sealedHistory: undefined });
+    });
+
+    it.each<[string, unknown]>([
+        ['no generation', { sealedHistory: SEALED_HISTORY }],
+        ['a generation that isn\'t a whole number', { generation: 1.5, sealedHistory: SEALED_HISTORY }],
+        ['a negative generation', { generation: -1 }],
+        ['a history that isn\'t an object', { generation: 1, sealedHistory: 'sealed' }],
+    ])('throws a SyncProtocolError for a history with %s', async (_, body) => {
+        const { transport: t } = transport(() => ({ status: 200, body }));
+
+        await expect(t.getHistory(CALLER)).rejects.toThrow(SyncProtocolError);
+    });
+
+    it('leaves the sealed name out of a rotation that has none', async () => {
+        const { transport: t, stub } = transport(() => ({ status: 204 }));
+
+        await t.rotateCircle({ generation: 3, aekCommitment: COMMITMENT, wrappedAek: WRAPPED, rotationProof: PROOF, rotationVerifier: VERIFIER, sealedHistory: SEALED_HISTORY }, CALLER);
+
+        expect(stub.sent[0]?.body).toStrictEqual({ generation: 3, aekCommitment: COMMITMENT, wrappedAek: WRAPPED, rotationProof: PROOF, rotationVerifier: VERIFIER, sealedHistory: SEALED_HISTORY });
     });
 
     it('reads a device\'s wrapped AEK', async () => {
@@ -254,6 +301,11 @@ describe('FetchCircleTransport', () => {
         ['listDevices', 403, 'unknown_device'],
         ['revokeDevice', 403, 'device_revoked'],
         ['authorizeJoin', 403, 'device_revoked'],
+        ['rotateCircle', 409, 'stale_rotation'],
+        ['rotateCircle', 400, 'invalid_request'],
+        ['rotateCircle', 403, 'device_revoked'],
+        ['getHistory', 403, 'device_revoked'],
+        ['getHistory', 404, 'no_circle'],
     ])('throws %s answering %i %s as a SyncTransportError', async (name, status, code) => {
         const { transport: t } = transport(() => errorAnswer(status, code));
 

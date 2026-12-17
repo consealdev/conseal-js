@@ -9,8 +9,22 @@
  * - `aekCommitment`: the circle's AEK commitment, base64, as this device took it with the AEK. Its join codes cover it
  * - `aek`: the unlocked AEK, a non-extractable `CryptoKey`, while the device is unlocked. A client with `aekInMemory`
  *   never puts it here
+ * - `generation`: how many times the circle's AEK was replaced when this device took the one it holds; 0 for a circle
+ *   never rotated
+ * - `sealedHistory`: the AEKs the circle held before this one, sealed under it, encoded (see `EncodedSealedHistory`);
+ *   absent for generation 0
+ * - `pastAeks`: those AEKs as non-extractable `CryptoKey`s, newest first, while the device is unlocked. A client with
+ *   `aekInMemory` never puts them here
  */
-export type CircleStoreKey = 'deviceId' | 'secretKey' | 'wrappedAek' | 'aekCommitment' | 'aek';
+export type CircleStoreKey =
+    | 'deviceId'
+    | 'secretKey'
+    | 'wrappedAek'
+    | 'aekCommitment'
+    | 'aek'
+    | 'generation'
+    | 'sealedHistory'
+    | 'pastAeks';
 
 /** Where a device keeps its keys for the circle. Values must survive a structured clone. */
 export interface CircleStore

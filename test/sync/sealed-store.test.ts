@@ -342,6 +342,84 @@ describe('SyncEngine with sealAtRest', () => {
     });
 });
 
+describe('SyncEngine with sealAtRest across a rotation of the circle\'s key', () => {
+    async function rotating()
+    {
+        const circleServer = new FakeCircleServer();
+        const client = new CircleClient({ transport: circleServer.transport(), store: new MemoryCircleStore(), aekInMemory: true });
+        const { mnemonic } = await client.setup(PASSPHRASE);
+        const sync = new FakeSyncServer({ collections: [{ id: NOTES }] });
+        const store = new MemoryRecordStore();
+        const engine = new SyncEngine<Collections>({ collections, transport: sync.transport(), store, keyring: client, sealAtRest: true });
+        return { circleServer, client, sync, store, engine, mnemonic };
+    }
+
+    it('opens what was sealed on the device before it, and seals the next write under the new key', async () => {
+        const { client, store, engine } = await rotating();
+        const [before, after] = [newRecordId(), newRecordId()];
+        await engine.save('notes', before, { title: 'groceries' });
+        await engine.sync();
+        const sealedBefore = JSON.stringify(await store.get('notes', before));
+
+        await (await client.startRotation(PASSPHRASE)).confirm();
+
+        expect(await engine.get('notes', before)).toEqual({ title: 'groceries' });
+        await engine.save('notes', before, { title: 'groceries and fruit' });
+        await engine.save('notes', after, { title: 'passport number' });
+        const text = await storedText(store);
+        expect(text).not.toContain('groceries');
+        expect(text).not.toContain('passport');
+        expect(JSON.stringify(await store.get('notes', before))).not.toBe(sealedBefore);
+        expect((await engine.list('notes')).map(record => record.value.title).sort()).toEqual(['groceries and fruit', 'passport number']);
+    });
+
+    it('opens the records after a lock and an unlock, the earlier ones included', async () => {
+        const { client, engine } = await rotating();
+        const id = newRecordId();
+        await engine.save('notes', id, { title: 'groceries' });
+        await (await client.startRotation(PASSPHRASE)).confirm();
+
+        await client.lock();
+        await expect(engine.get('notes', id)).rejects.toThrow(LockedError);
+        await client.unlock(PASSPHRASE);
+
+        expect(await engine.get('notes', id)).toEqual({ title: 'groceries' });
+    });
+
+    it('opens the records on a device that joins again, which gets the earlier keys with the history', async () => {
+        const { circleServer, client, sync, store } = await rotating();
+        const engine = new SyncEngine<Collections>({ collections, transport: sync.transport(), store, keyring: client, sealAtRest: true });
+        const id = newRecordId();
+        await engine.save('notes', id, { title: 'groceries' });
+        await engine.sync();
+        await (await client.startRotation(PASSPHRASE)).confirm();
+
+        // The laptop joins after the rotation, and pulls a record that was sealed under the circle's first key.
+        const laptop = new CircleClient({ transport: circleServer.transport(), store: new MemoryCircleStore(), aekInMemory: true });
+        const session = await laptop.startJoin({ name: 'laptop' });
+        const [join] = await client.pendingJoins();
+        if (!join) throw new Error('No pending join.');
+        await client.approveJoin(join, PASSPHRASE, true);
+        await session.check();
+        await session.finish(PASSPHRASE);
+        const laptopEngine = new SyncEngine<Collections>({ collections, transport: sync.transport(), store: new MemoryRecordStore(), keyring: laptop, sealAtRest: true });
+        await laptopEngine.sync();
+
+        expect(await laptopEngine.get('notes', id)).toEqual({ title: 'groceries' });
+        expect(await laptop.deriveKeys('app-purpose')).toHaveLength(2);
+    });
+
+    it('works as before with a keyring that gives one key, and no earlier ones', async () => {
+        const c = await circle();
+        const { engine } = await device(c);
+        const id = newRecordId();
+
+        await engine.save('notes', id, { title: 'groceries' });
+
+        expect(await engine.get('notes', id)).toEqual({ title: 'groceries' });
+    });
+});
+
 describe('SyncEngine\'s sealAtRest option', () => {
     it('is refused with a keyring that has no AEK held in memory, and says why', async () => {
         const c = await circle();

@@ -27,11 +27,13 @@ import {
 } from './errors.js';
 import {
     KEYRING_COLLECTION,
-    KEYRING_RECORD_ID,
     KEYRING_SCHEMA_VERSION,
+    keyringGeneration,
+    keyringRecordId,
     newKeyring,
     openKeyring,
     type Identity,
+    type PastIdentity,
 } from './identity.js';
 import { mergePolicyTable, resolveMergePolicy, takeRemote, type MergePolicy, type MergePolicyFactory } from './merge-policy.js';
 import { openRecord, sealRecord } from './record-envelope.js';
@@ -57,10 +59,24 @@ export interface Keyring
     aek(): Promise<CryptoKey>;
 
     /**
+     * The AEKs the circle held before its current one, newest first: empty, or left out, for a circle never rotated. The
+     * engine seals with `aek()` and opens with it and these, and its generation of the circle's key is how many there
+     * are. A throw when the device is locked.
+     */
+    pastAeks?(): Promise<readonly CryptoKey[]>;
+
+    /**
      * A key derived from the AEK for `purpose`, with no passphrase, or a throw when the device is locked. `sealAtRest`
      * seals the stored records under one.
      */
     deriveKey?(purpose: string): Promise<CryptoKey>;
+
+    /**
+     * The keys `deriveKey` gives for `purpose`, one for each AEK the circle has held, the current AEK's first. With
+     * `sealAtRest`, the engine seals under the first and opens under any, so what was stored before a rotation still
+     * opens. Without it, only the key `deriveKey` gives opens the stored records.
+     */
+    deriveKeys?(purpose: string): Promise<readonly CryptoKey[]>;
 
     /**
      * Whether the keyring holds the unlocked AEK in memory only, never in storage. `sealAtRest` needs it: a key kept
@@ -379,11 +395,13 @@ export class SyncEngine<Values extends Record<string, object>>
      */
     public async identity(): Promise<Identity>
     {
-        let record = await this._store.get(KEYRING.name, KEYRING_RECORD_ID);
+        const generation = (await this._keys()).length - 1;
+        const id = keyringRecordId(generation);
+        let record = await this._store.get(KEYRING.name, id);
         if (!isSettled(record))
         {
             const report = await this.sync();
-            record = await this._store.get(KEYRING.name, KEYRING_RECORD_ID);
+            record = await this._store.get(KEYRING.name, id);
             if (!isSettled(record))
             {
                 if (record?.rejected === 'unreadable_conflict')
@@ -394,7 +412,14 @@ export class SyncEngine<Values extends Record<string, object>>
                 throw new KeyringError('The keyring isn\'t on this device yet: its sync didn\'t finish.', { cause: failure?.error });
             }
         }
-        return openKeyring(record.value);
+
+        const past: PastIdentity[] = [];
+        for (let earlier = generation - 1; earlier >= 0; earlier--)
+        {
+            const held = await this._store.get(KEYRING.name, keyringRecordId(earlier));
+            if (isSettled(held)) past.push({ generation: earlier, ...await openKeyring(held.value) });
+        }
+        return { generation, ...await openKeyring(record.value), past };
     }
 
     /**
@@ -522,7 +547,7 @@ export class SyncEngine<Values extends Record<string, object>>
 
     private async _run(): Promise<SyncReport>
     {
-        const aek = await this._keyring.aek();
+        const keys = await this._keys();
         const report: SyncReport = { pushed: 0, pulled: 0, merged: 0, failed: [] };
         const collections = [KEYRING, ...this._collections.values()];
 
@@ -553,15 +578,15 @@ export class SyncEngine<Values extends Record<string, object>>
             {
                 if (c === KEYRING)
                 {
-                    await this._syncKeyring(aek, limits, config);
+                    await this._syncKeyring(keys, limits, config);
                     continue;
                 }
                 await this._uploadBlobs(c, limits);
-                const counts = await this._push(c, aek, limits, config.maxBatchItems);
+                const counts = await this._push(c, keys, limits, config.maxBatchItems);
                 report.pushed += counts.pushed;
                 report.merged += counts.merged;
                 await this._deleteBlobs(c);
-                report.pulled += await this._pull(c, aek, config.maxPageItems);
+                report.pulled += await this._pull(c, keys, config.maxPageItems);
             }
             catch (error)
             {
@@ -579,42 +604,56 @@ export class SyncEngine<Values extends Record<string, object>>
     }
 
     /**
-     * Syncs the keyring, creates it when this device holds none after the pull, and writes it back when only this
-     * device holds it. It is pulled from the start every time, not from its cursor, so a keyring the server lost, as
-     * a file deleted from the user's Dropbox, shows however long ago that was. The keyring's collection holds the
-     * keyring alone, so a pull that brings nothing means the server has none. A new keyring, or one written back,
+     * Syncs the keyring, creates this generation's when this device holds none after the pull, and writes back the
+     * ones only this device holds. The keyring's collection holds one record for each generation of the circle's key
+     * (`keyringRecordId`), and it is pulled from the start every time, not from its cursor, so a record the server lost,
+     * as a file deleted from the user's Dropbox, shows however long ago that was. A new record, or one written back,
      * goes up with no base version, so when another device's got there first, the push conflicts and this device
-     * takes that one in place of its own. A server keyring that doesn't open stays: a new one conflicts with it, and
+     * takes that one in place of its own. A server record that doesn't open stays: a new one conflicts with it, and
      * stops as `unreadable_conflict`.
+     *
+     * Only this generation's record is created. The earlier ones were made while the circle held their key, and are
+     * written back, never made again: a new one would be a new identity.
      */
-    private async _syncKeyring(aek: CryptoKey, limits: CollectionLimits, config: SyncConfig): Promise<void>
+    private async _syncKeyring(keys: readonly CryptoKey[], limits: CollectionLimits, config: SyncConfig): Promise<void>
     {
-        await this._push(KEYRING, aek, limits, config.maxBatchItems);
-        const listed = await this._pull(KEYRING, aek, config.maxPageItems, true);
+        await this._push(KEYRING, keys, limits, config.maxBatchItems);
+        const listed = new Set<string>();
+        await this._pull(KEYRING, keys, config.maxPageItems, true, listed);
 
-        const held = await this._store.get(KEYRING.name, KEYRING_RECORD_ID);
-        if (held === undefined)
+        const id = keyringRecordId(keys.length - 1);
+        let changed = false;
+        if (await this._store.get(KEYRING.name, id) === undefined)
         {
             const value = await newKeyring();
-            await this._write(KEYRING, KEYRING_RECORD_ID, current => current ?? {
-                id: KEYRING_RECORD_ID,
+            await this._write(KEYRING, id, current => current ?? {
+                id,
                 value,
                 version: undefined,
                 schemaVersion: KEYRING_SCHEMA_VERSION,
                 pending: true,
                 rejected: undefined,
             });
+            changed = true;
         }
-        else
+
+        // On the server, on its way there, or refused for what it holds: the push above sent what it could. What the
+        // server lost is a record its version names, or the one that refused it, that it no longer lists.
+        for (let after: string | undefined; ;)
         {
-            // On the server, on its way there, or refused for what it holds: the push above sent what it could.
-            if (listed > 0 || !isLostKeyring(held)) return;
-            // The keyring its version names, or the one that refused it, is no longer on the server.
-            await this._write(KEYRING, KEYRING_RECORD_ID, current => (
-                isLostKeyring(current) ? { ...current, version: undefined, pending: true, rejected: undefined } : current
-            ));
+            const page = await this._store.list(KEYRING.name, after, LIST_PAGE);
+            for (const record of page)
+            {
+                if (listed.has(record.id) || !isLostKeyring(record)) continue;
+                await this._write(KEYRING, record.id, current => (
+                    isLostKeyring(current) ? { ...current, version: undefined, pending: true, rejected: undefined } : current
+                ));
+                changed = true;
+            }
+            if (page.length < LIST_PAGE) break;
+            after = page.at(-1)?.id;
         }
-        await this._push(KEYRING, aek, limits, config.maxBatchItems);
+        if (changed) await this._push(KEYRING, keys, limits, config.maxBatchItems);
     }
 
     /**
@@ -684,7 +723,7 @@ export class SyncEngine<Values extends Record<string, object>>
         return this._transport.getBlob(c.definition.id, recordId, blobId);
     }
 
-    private async _push(c: Collection, aek: CryptoKey, limits: CollectionLimits, maxBatchItems: number): Promise<PushCounts>
+    private async _push(c: Collection, keys: readonly CryptoKey[], limits: CollectionLimits, maxBatchItems: number): Promise<PushCounts>
     {
         const counts: PushCounts = { pushed: 0, merged: 0 };
         // A merge leaves the record pending, so it goes again in the next round.
@@ -696,7 +735,7 @@ export class SyncEngine<Values extends Record<string, object>>
             let conflicts = 0;
             for (let start = 0; start < records.length; start += maxBatchItems)
             {
-                conflicts += await this._pushBatch(c, aek, limits, records.slice(start, start + maxBatchItems), counts);
+                conflicts += await this._pushBatch(c, keys, limits, records.slice(start, start + maxBatchItems), counts);
             }
             if (conflicts === 0) break;
         }
@@ -704,13 +743,13 @@ export class SyncEngine<Values extends Record<string, object>>
     }
 
     /** Pushes one batch and settles each result, adding to `counts`. Returns how many items conflicted. */
-    private async _pushBatch(c: Collection, aek: CryptoKey, limits: CollectionLimits, records: LocalRecord[], counts: PushCounts): Promise<number>
+    private async _pushBatch(c: Collection, keys: readonly CryptoKey[], limits: CollectionLimits, records: LocalRecord[], counts: PushCounts): Promise<number>
     {
         const items: PushItem[] = [];
         const sent: LocalRecord[] = [];
         for (const record of records)
         {
-            const item = await this._pushItem(c, aek, limits, record);
+            const item = await this._pushItem(c, keys, limits, record);
             if (item === undefined) continue;
             items.push(item);
             sent.push(record);
@@ -731,7 +770,7 @@ export class SyncEngine<Values extends Record<string, object>>
                     break;
                 case 409:
                     conflicts++;
-                    if (await this._settleConflict(c, aek, record, result)) counts.merged++;
+                    if (await this._settleConflict(c, keys, record, result)) counts.merged++;
                     break;
                 case 400:
                     await this._reject(c, record, 'invalid_record');
@@ -747,7 +786,7 @@ export class SyncEngine<Values extends Record<string, object>>
     }
 
     /** The push item for a pending record, or undefined when it has nothing to send. */
-    private async _pushItem(c: Collection, aek: CryptoKey, limits: CollectionLimits, record: LocalRecord): Promise<PushItem | undefined>
+    private async _pushItem(c: Collection, keys: readonly CryptoKey[], limits: CollectionLimits, record: LocalRecord): Promise<PushItem | undefined>
     {
         if (record.value === undefined)
         {
@@ -759,7 +798,8 @@ export class SyncEngine<Values extends Record<string, object>>
         }
 
         const plaintext = { ...withoutLocalOnly(record.value, c.localOnly), schemaVersion: record.schemaVersion };
-        const { sealed, ciphertextBytes } = await sealRecord(aek, c.definition.id, record.id, plaintext);
+        // `_keys()` always holds the current AEK first, so the key to seal with is there.
+        const { sealed, ciphertextBytes } = await sealRecord(keys[0] as CryptoKey, c.definition.id, record.id, plaintext);
         if (ciphertextBytes > limits.maxRecordBytes)
         {
             await this._reject(c, record, 'record_too_large');
@@ -806,7 +846,7 @@ export class SyncEngine<Values extends Record<string, object>>
     }
 
     /** Merges the current record a conflict carries. Returns false when it doesn't open, and the record stops retrying. */
-    private async _settleConflict(c: Collection, aek: CryptoKey, record: LocalRecord, result: PushResult): Promise<boolean>
+    private async _settleConflict(c: Collection, keys: readonly CryptoKey[], record: LocalRecord, result: PushResult): Promise<boolean>
     {
         const current = result.current;
         if (current === undefined) throw new SyncProtocolError(`The server's conflict on record ${record.id} carries no current record.`);
@@ -817,7 +857,7 @@ export class SyncEngine<Values extends Record<string, object>>
 
         const remote = current === null
             ? { value: undefined, version: undefined, schemaVersion: undefined }
-            : await this._openOrReport(c, aek, current);
+            : await this._openOrReport(c, keys, current);
         if (remote === undefined)
         {
             // Nothing to merge with. Overwriting it could destroy another device's data if the fault is this device's.
@@ -838,9 +878,9 @@ export class SyncEngine<Values extends Record<string, object>>
 
     /**
      * Pulls every page written since the collection's cursor, or with `fromStart` every page there is, which leaves
-     * the cursor as it was. Returns how many records came.
+     * the cursor as it was. Returns how many records came, and adds their ids to `ids` when it is given.
      */
-    private async _pull(c: Collection, aek: CryptoKey, maxPageItems: number, fromStart = false): Promise<number>
+    private async _pull(c: Collection, keys: readonly CryptoKey[], maxPageItems: number, fromStart = false, ids?: Set<string>): Promise<number>
     {
         let cursor = fromStart ? undefined : await this._store.getCursor(c.name);
         let pulled = 0;
@@ -862,7 +902,8 @@ export class SyncEngine<Values extends Record<string, object>>
 
             for (const item of page.items)
             {
-                await this._pullItem(c, aek, item);
+                await this._pullItem(c, keys, item);
+                ids?.add(item.id);
             }
             pulled += page.items.length;
             if (!fromStart) await this._store.setCursor(c.name, page.cursor);
@@ -873,18 +914,18 @@ export class SyncEngine<Values extends Record<string, object>>
         }
     }
 
-    private async _pullItem(c: Collection, aek: CryptoKey, item: SyncRecord): Promise<void>
+    private async _pullItem(c: Collection, keys: readonly CryptoKey[], item: SyncRecord): Promise<void>
     {
         // This device's own write coming back, or a page pulled again: nothing new.
         const local = await this._store.get(c.name, item.id);
         if (local?.version === item.version) return;
 
-        const remote = await this._openOrReport(c, aek, item);
+        const remote = await this._openOrReport(c, keys, item);
         if (remote !== undefined) await this._integrate(c, item.id, remote);
     }
 
     /** Opens a server record, or reports it unreadable and returns undefined. */
-    private async _openOrReport(c: Collection, aek: CryptoKey, record: SyncRecord): Promise<RemoteState | undefined>
+    private async _openOrReport(c: Collection, keys: readonly CryptoKey[], record: SyncRecord): Promise<RemoteState | undefined>
     {
         if (record.deletedAt) return { value: undefined, version: record.version, schemaVersion: undefined };
 
@@ -895,7 +936,8 @@ export class SyncEngine<Values extends Record<string, object>>
                 throw new UnreadableRecordError(`Record ${record.id} is live but carries no ciphertext.`);
             }
             const sealed = { ciphertext: record.ciphertext, iv: record.iv, wrappedDek: record.wrappedDek };
-            const { schemaVersion, ...value } = await openRecord(aek, c.definition.id, record.id, sealed);
+            const opening = c === KEYRING ? keyringKeys(keys, record.id) : keys;
+            const { schemaVersion, ...value } = await openRecord(opening, c.definition.id, record.id, sealed);
             if (typeof schemaVersion !== 'number' || !Number.isInteger(schemaVersion) || schemaVersion < 1)
             {
                 throw new UnreadableRecordError(`Record ${record.id} carries no valid schemaVersion.`);
@@ -990,8 +1032,19 @@ export class SyncEngine<Values extends Record<string, object>>
             );
         }
         const deriveKey = keyring.deriveKey.bind(keyring);
+        const deriveKeys = keyring.deriveKeys?.bind(keyring);
+        const keys = async (): Promise<readonly CryptoKey[]> => (
+            deriveKeys === undefined ? [await deriveKey(RECORDS_AT_REST_PURPOSE)] : deriveKeys(RECORDS_AT_REST_PURPOSE)
+        );
         const idOf = (name: string): string => (name === KEYRING.name ? KEYRING.definition.id : this._collection(name).definition.id);
-        return new SealedRecordStore(options.store, () => deriveKey(RECORDS_AT_REST_PURPOSE), idOf);
+        return new SealedRecordStore(options.store, keys, idOf);
+    }
+
+    /** The keys records open under, the circle's current AEK first, then the ones before it. Throws what the keyring does when locked. */
+    private async _keys(): Promise<readonly CryptoKey[]>
+    {
+        const aek = await this._keyring.aek();
+        return [aek, ...await this._keyring.pastAeks?.() ?? []];
     }
 
     private _collection(name: string): Collection
@@ -1021,6 +1074,18 @@ function checkedConfig(config: SyncConfig): SyncConfig
         throw new SyncProtocolError('The server\'s config has a limit that isn\'t a whole number from 1.');
     }
     return config;
+}
+
+/**
+ * The key a generation's keyring opens under: that generation's AEK alone, never an earlier one. A device that was
+ * revoked holds the earlier AEKs and may write at the keyring's fixed id, so a keyring that opened under them would
+ * hand it the identity of the circle's new key. `keys` holds the current AEK first and then each earlier one.
+ */
+function keyringKeys(keys: readonly CryptoKey[], id: string): readonly CryptoKey[]
+{
+    const generation = keyringGeneration(id);
+    const key = generation === undefined ? undefined : keys[keys.length - 1 - generation];
+    return key === undefined ? [] : [key];
 }
 
 /** Whether this device holds the keyring as the server does: a pending one may yet lose to another device's. */

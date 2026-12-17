@@ -11,15 +11,20 @@ export type {
     SetupResult,
 } from './circle-client.js';
 
+export { PendingRotation } from './rotation.js';
+export type { RotationResult } from './rotation.js';
+
 export { JoinSession } from './join-session.js';
 export type { JoinState } from './join-session.js';
 
 export type {
+    CircleHistory,
     CircleTransport,
     DeviceInfo,
     DeviceMeta,
     JoinStatus,
     NewCircle,
+    NewRotation,
     PendingJoinRequest,
     StoredDevice,
 } from './circle-transport.js';
@@ -27,7 +32,7 @@ export type {
 export { IndexedDbCircleStore, MemoryCircleStore } from './circle-store.js';
 export type { CircleStore, CircleStoreKey } from './circle-store.js';
 
-export type { EncodedSealed, EncodedSealedMeta, EncodedWrappedAek } from './encoding.js';
+export type { EncodedSealed, EncodedSealedHistory, EncodedSealedMeta, EncodedWrappedAek } from './encoding.js';
 
 export { SyncEngine } from './sync-engine.js';
 export type { Keyring, StoredRecord, SyncEngineOptions, SyncEvent, SyncReport } from './sync-engine.js';
@@ -35,7 +40,7 @@ export type { Keyring, StoredRecord, SyncEngineOptions, SyncEvent, SyncReport } 
 export type { BlobRef } from './blob-envelope.js';
 
 export { KEYRING_COLLECTION } from './identity.js';
-export type { Identity } from './identity.js';
+export type { Identity, IdentityPairs, PastIdentity } from './identity.js';
 
 export { defineCollections, isRecordId, newRecordId } from './collections.js';
 export type { CollectionDefinition, CollectionDefinitions, MergeDescriptor } from './collections.js';
@@ -78,8 +83,10 @@ export {
     InvalidRecordError,
     JoinExpiredError,
     JoinStateError,
+    KeyHistoryError,
     KeyringError,
     LockedError,
+    RotationStateError,
     SyncConfigError,
     SyncError,
     SyncProtocolError,

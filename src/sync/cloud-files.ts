@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 
+import { fromBase64 } from '../core/index.js';
+
 /**
  * What the cloud transports share, which keep the sealed records as JSON files in the user's own storage: a value as a
  * file's bytes and back, and a wait that a signal can cut short.
@@ -23,6 +25,25 @@ export function parseJsonBytes(bytes: Uint8Array): unknown
         if (error instanceof SyntaxError) return undefined;
         throw error;
     }
+}
+
+/**
+ * The name a rotation's key history file takes from the commitment of the AEK it was sealed under: the hex of the
+ * commitment's 32 bytes. Each rotation attempt has a file of its own, so one that doesn't take can't write over the
+ * history of the one that did. Undefined when the commitment isn't the base64 of 32 bytes.
+ */
+export function historyFileStem(aekCommitment: string): string | undefined
+{
+    let bytes: Uint8Array;
+    try
+    {
+        bytes = fromBase64(aekCommitment);
+    }
+    catch
+    {
+        return undefined;
+    }
+    return bytes.byteLength === 32 ? [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('') : undefined;
 }
 
 /** Whether a value is a JSON object, not an array or null. */

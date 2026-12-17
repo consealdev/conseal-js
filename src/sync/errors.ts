@@ -28,6 +28,15 @@ export class CommitmentMismatchError extends CircleError {}
  */
 export class UnverifiedKeyError extends CircleError {}
 
+/**
+ * The key history the circle holds doesn't open under the circle's AEK, isn't shaped as the contract says, or doesn't
+ * match the circle's generation: it was altered or held back, or this isn't the circle's newest AEK.
+ */
+export class KeyHistoryError extends CircleError {}
+
+/** A rotation was asked for something its state doesn't allow: it is confirmed or cancelled already. */
+export class RotationStateError extends CircleError {}
+
 /** A join request is older than the ceremony allows. */
 export class JoinExpiredError extends CircleError {}
 

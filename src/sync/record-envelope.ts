@@ -2,6 +2,7 @@
 
 import { fromBase64, generateAesKey, importAesKey, seal, toBase64, unseal } from '../core/index.js';
 import { toArrayBuffer } from './encoding.js';
+import { aekList } from './key-history.js';
 import { UnreadableRecordError } from './errors.js';
 
 const IV_BYTES = 12;
@@ -53,13 +54,14 @@ export async function sealRecord(
 }
 
 /**
- * Opens a record sealed by `sealRecord`, or by any client that follows the contract.
+ * Opens a record sealed by `sealRecord`, or by any client that follows the contract. After a rotation, `aek` is the
+ * circle's AEKs, newest first: the DEK opens under the first that authenticates it, which is the AEK that sealed it.
  *
  * @throws UnreadableRecordError when the envelope is malformed, was altered, belongs to another record or
  * collection, was sealed under another AEK, or doesn't hold a JSON object.
  */
 export async function openRecord(
-    aek: CryptoKey,
+    aek: CryptoKey | readonly CryptoKey[],
     collectionId: string,
     recordId: string,
     sealed: SealedRecord,
@@ -76,7 +78,7 @@ export async function openRecord(
             throw new UnreadableRecordError(`Record ${recordId} has an IV or wrapped DEK of the wrong length.`);
         }
 
-        const rawDek = await unseal(aek, toArrayBuffer(wrappedDek.subarray(IV_BYTES)), wrappedDek.slice(0, IV_BYTES), aad);
+        const rawDek = await unsealDek(aek, wrappedDek, aad);
         const dek = await importAesKey(rawDek);
         plaintext = DECODER.decode(await unseal(dek, toArrayBuffer(fromBase64(sealed.ciphertext)), iv, aad));
     }
@@ -101,4 +103,22 @@ export async function openRecord(
         throw new UnreadableRecordError(`Record ${recordId} doesn't hold a JSON object.`);
     }
     return value as Record<string, unknown>;
+}
+
+/** The DEK's bytes, from the wrapped DEK, under the first AEK that opens it. Throws the last failure when none does. */
+async function unsealDek(aek: CryptoKey | readonly CryptoKey[], wrappedDek: Uint8Array, aad: Uint8Array): Promise<ArrayBuffer>
+{
+    let failure: unknown = new TypeError('No AEK to open the record with.');
+    for (const key of aekList(aek))
+    {
+        try
+        {
+            return await unseal(key, toArrayBuffer(wrappedDek.subarray(IV_BYTES)), wrappedDek.slice(0, IV_BYTES), aad);
+        }
+        catch (error)
+        {
+            failure = error;
+        }
+    }
+    throw failure;
 }
