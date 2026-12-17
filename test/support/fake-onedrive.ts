@@ -44,7 +44,7 @@ interface Answer
 }
 
 type Route =
-    | { kind: 'PUT content' | 'GET content' | 'GET item' | 'DELETE item' | 'GET children' | 'POST children'; path: string }
+    | { kind: 'PUT content' | 'GET content' | 'GET item' | 'DELETE item' | 'GET children' | 'POST children'; path: string; byId?: boolean }
     | { kind: 'GET delta'; id: string };
 
 /**
@@ -73,6 +73,7 @@ export class FakeOneDrive
     private readonly _items = new Map<string, Item>();
     private readonly _log: Change[] = [];
     private readonly _failures = new Map<string, Answer[]>();
+    private readonly _lateFailures = new Map<string, Answer[]>();
     private _epoch = 0;
     private _counter = 0;
 
@@ -87,13 +88,24 @@ export class FakeOneDrive
         if (failure !== undefined) return respond(failure);
         if (!this.accessTokens.has(bearer(init))) return respond(graphError(401, 'InvalidAuthenticationToken'));
         if (route === undefined) return respond(graphError(404, 'itemNotFound'));
-        return respond(this._answer(route, url, init));
+        const answer = this._answer(route, url, init);
+        const late = this._lateFailures.get(label)?.shift();
+        return respond(late ?? answer);
     };
 
     /** Makes the next call of a kind, such as `PUT content`, get `failure`, in place of OneDrive's own answer. */
     public failNext(kind: string, failure: Answer): void
     {
         this._failures.set(kind, [...this._failures.get(kind) ?? [], failure]);
+    }
+
+    /**
+     * Makes the next call of a kind do what it asks, and then get `failure`, in place of OneDrive's own answer: a write
+     * that OneDrive made and then refused, as it has answered `409 resourceModified`.
+     */
+    public failNextAfterDoing(kind: string, failure: Answer): void
+    {
+        this._lateFailures.set(kind, [...this._lateFailures.get(kind) ?? [], failure]);
     }
 
     /** Makes every change list link issued so far answer `410`, as OneDrive does when a change list can't be resumed. */
@@ -149,8 +161,14 @@ export class FakeOneDrive
         const base = new URL(APP_FOLDER).pathname;
         if (pathname.startsWith(new URL(ITEMS).pathname))
         {
-            const match = /^([^/]+)\/delta$/.exec(pathname.slice(new URL(ITEMS).pathname.length));
-            return match?.[1] !== undefined && method === 'GET' ? { kind: 'GET delta', id: match[1] } : undefined;
+            const rest = pathname.slice(new URL(ITEMS).pathname.length);
+            const delta = /^([^/]+)\/delta$/.exec(rest);
+            if (delta?.[1] !== undefined) return method === 'GET' ? { kind: 'GET delta', id: delta[1] } : undefined;
+            const children = /^([^/]+)\/children$/.exec(rest);
+            if (children?.[1] === undefined || method !== 'POST') return undefined;
+            // A folder is made under its parent's id: the app folder's is `approot`.
+            const parent = children[1] === 'approot' ? '' : [...this._items.values()].find(item => item.id === children[1])?.path;
+            return parent === undefined ? undefined : { kind: 'POST children', path: parent, byId: true };
         }
         if (!pathname.startsWith(base)) return undefined;
 
@@ -214,6 +232,8 @@ export class FakeOneDrive
                 return this._children(route.path, query);
             case 'POST children':
             {
+                // As on a real OneDrive, a folder can't be made under the app folder's name or under a path.
+                if (route.byId !== true) return graphError(400, 'invalidRequest');
                 if (route.path !== '' && item?.kind !== 'folder') return graphError(404, 'itemNotFound');
                 const { name } = JSON.parse(init.body as string) as { name: string };
                 const path = route.path === '' ? name : `${route.path}/${name}`;

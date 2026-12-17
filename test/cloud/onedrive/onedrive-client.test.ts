@@ -150,6 +150,88 @@ describe('OneDriveClient', () => {
         await expect(link.download('a.json')).rejects.toMatchObject({ status: 503, retryAfter: 0 });
     });
 
+    it('sends a write again when OneDrive answers 409 resourceModified, which it gives a write into a folder another write was changing', async () => {
+        const onedrive = new FakeOneDrive();
+        const link = client(onedrive);
+        onedrive.failNext('PUT content', { status: 409, body: { error: { code: 'resourceModified', message: 'busy' } }, headers: { 'Retry-After': '0' } });
+        onedrive.failNext('PUT content', { status: 409, body: { error: { code: 'resourceModified', message: 'busy' } }, headers: { 'Retry-After': '0' } });
+
+        await link.put('a.json', bytes('x'), true);
+
+        expect(onedrive.calls.filter(call => call === 'PUT content')).toHaveLength(3);
+        expect(new TextDecoder().decode(onedrive.read('a.json'))).toBe('x');
+    });
+
+    it('gives up on a 409 resourceModified that goes on, and throws it', async () => {
+        const onedrive = new FakeOneDrive();
+        const link = client(onedrive);
+        for (let call = 0; call < 4; call++)
+        {
+            onedrive.failNext('DELETE item', { status: 409, body: { error: { code: 'resourceModified', message: 'busy' } }, headers: { 'Retry-After': '0' } });
+        }
+
+        await expect(link.delete('a.json')).rejects.toMatchObject({ status: 409, code: 'resourceModified' });
+        expect(onedrive.calls.filter(call => call === 'DELETE item')).toHaveLength(4);
+    });
+
+    it('takes a create-only write that OneDrive made and then refused with resourceModified as made, when the file holds its bytes', async () => {
+        const onedrive = new FakeOneDrive();
+        const link = client(onedrive);
+        onedrive.failNextAfterDoing('PUT content', { status: 409, body: { error: { code: 'resourceModified', message: 'busy' } }, headers: { 'Retry-After': '0' } });
+
+        const file = await link.put('a.json', bytes('mine'), true);
+
+        expect(file).toMatchObject({ name: 'a.json', size: 4 });
+        expect(new TextDecoder().decode(onedrive.read('a.json'))).toBe('mine');
+        // The refused write, its retry that found the file there, and no third write.
+        expect(onedrive.calls.filter(call => call === 'PUT content')).toHaveLength(2);
+    });
+
+    it('takes a create-only write that OneDrive made and then answered 503 as made too', async () => {
+        const onedrive = new FakeOneDrive();
+        const link = client(onedrive);
+        for (let call = 0; call < 4; call++)
+        {
+            onedrive.failNextAfterDoing('PUT content', { status: 503, body: { error: { code: 'serviceNotAvailable', message: 'busy' } }, headers: { 'Retry-After': '0' } });
+        }
+
+        const file = await link.put('a.json', bytes('mine'), true);
+
+        expect(file.name).toBe('a.json');
+    });
+
+    it('throws a conflict when a create-only write was refused and sent again, and the file holds another device\'s bytes', async () => {
+        const onedrive = new FakeOneDrive();
+        const link = client(onedrive);
+        onedrive.write('a.json', bytes('theirs'));
+        onedrive.failNext('PUT content', { status: 409, body: { error: { code: 'resourceModified', message: 'busy' } }, headers: { 'Retry-After': '0' } });
+
+        const error = await link.put('a.json', bytes('mine'), true).catch((caught: unknown) => caught);
+
+        expect(isConflict(error)).toBe(true);
+        expect(new TextDecoder().decode(onedrive.read('a.json'))).toBe('theirs');
+    });
+
+    it('sends a create-only write again when OneDrive refused it with resourceModified and made no file', async () => {
+        const onedrive = new FakeOneDrive();
+        const link = client(onedrive);
+        onedrive.failNext('PUT content', { status: 409, body: { error: { code: 'resourceModified', message: 'busy' } }, headers: { 'Retry-After': '0' } });
+
+        await link.put('a.json', bytes('mine'), true);
+
+        expect(new TextDecoder().decode(onedrive.read('a.json'))).toBe('mine');
+    });
+
+    it('sends a write that was refused for a name that is there once only', async () => {
+        const onedrive = new FakeOneDrive();
+        const link = client(onedrive);
+        await link.put('a.json', bytes('one'), true);
+
+        await expect(link.put('a.json', bytes('two'), true)).rejects.toMatchObject({ status: 409, code: 'nameAlreadyExists' });
+
+        expect(onedrive.calls.filter(call => call === 'PUT content')).toHaveLength(2);
+    });
+
     it('reads a pause that isn\'t a number of seconds as 1 second, the default', async () => {
         const answers = [
             { status: 429, body: { error: { code: 'activityLimitReached', message: 'x' } }, headers: { 'Retry-After': 'Wed, 21 Oct 2026 07:28:00 GMT' } },

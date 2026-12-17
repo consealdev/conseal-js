@@ -68,14 +68,15 @@ interface ApiError
  * doesn't allow.
  *
  * Every answer that isn't a success comes out as `SyncTransportError` with Microsoft's status and `error.code`. A token
- * Microsoft refuses is asked for again once, and a rate limit, or a service that is busy, is waited out a few times. A
- * network failure comes through as `fetch` threw it, and a call that runs out of time as a `TimeoutError`
- * (`fetchWithin`).
+ * Microsoft refuses is asked for again once, and a rate limit, a service that is busy, or `409 resourceModified` is
+ * waited out a few times. A network failure comes through as `fetch` threw it, and a call that runs out of time as a
+ * `TimeoutError` (`fetchWithin`).
  */
 export class OneDriveClient
 {
     private readonly _accessToken: OneDriveTokenSource;
     private readonly _fetch: FetchFunction;
+    private _appFolderId: string | undefined;
 
     constructor(accessToken: OneDriveTokenSource, fetch: FetchFunction | undefined)
     {
@@ -88,16 +89,33 @@ export class OneDriveClient
      * Writes `bytes` as a file's whole content, making the folders on the way. With `createOnly` OneDrive refuses to
      * write over a file: the call throws `409` with the code `nameAlreadyExists` (`isConflict`), and which of two
      * writes at once wins is OneDrive's to say. Without it, an existing file is replaced.
+     *
+     * OneDrive can answer a write with a refusal after it has made the file (`409 resourceModified`, seen on a real
+     * account, then `nameAlreadyExists` on the retry). So a create-only write that was refused or sent again reads the
+     * file back: one that holds these bytes is this write's own, and the call succeeds.
      */
     public async put(path: string, bytes: Uint8Array, createOnly: boolean): Promise<OneDriveFile>
     {
         const query = createOnly ? '?@microsoft.graph.conflictBehavior=fail' : '';
-        const response = await this._authorized(token => fetchWithin('OneDrive', this._fetch, `${itemUrl(path)}:/content${query}`, {
-            method: 'PUT',
-            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/octet-stream' },
-            body: toArrayBuffer(bytes),
-        }, 'PUT content', { sentBytes: bytes.byteLength }));
-        return fileOf(parseJson('PUT content', await response.text()), 'PUT content');
+        let sentAgain = false;
+        try
+        {
+            const response = await this._authorized(token => fetchWithin('OneDrive', this._fetch, `${itemUrl(path)}:/content${query}`, {
+                method: 'PUT',
+                headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/octet-stream' },
+                body: toArrayBuffer(bytes),
+            }, 'PUT content', { sentBytes: bytes.byteLength }), () => {
+                sentAgain = true;
+            });
+            return fileOf(parseJson('PUT content', await response.text()), 'PUT content');
+        }
+        catch (error)
+        {
+            if (!createOnly || !mayHaveWritten(error, sentAgain)) throw error;
+            const own = await this._ownFile(path, bytes);
+            if (own === undefined) throw error;
+            return own;
+        }
     }
 
     /** A file's content. Undefined when there is no such file. */
@@ -180,12 +198,7 @@ export class OneDriveClient
     {
         const found = await this.stat(path);
         if (found !== undefined) return found.id;
-        if (!create) return undefined;
-
-        await this._createFolders(path);
-        const made = await this.stat(path);
-        if (made === undefined) throw new SyncProtocolError(`OneDrive made the folder ${path} and doesn't show it.`);
-        return made.id;
+        return create ? this._createFolders(path) : undefined;
     }
 
     /**
@@ -209,22 +222,45 @@ export class OneDriveClient
         return (await this.deltaMore(`${DRIVE}/items/${folderId}/delta?token=latest`)).cursor;
     }
 
-    /** Makes each folder of a path that isn't there. */
-    private async _createFolders(path: string): Promise<void>
+    /** The file at `path` when it holds exactly `bytes`, which a write of them may have made before OneDrive refused it. */
+    private async _ownFile(path: string, bytes: Uint8Array): Promise<OneDriveFile | undefined>
     {
-        let parent = '';
+        const held = await this.download(path);
+        if (held === undefined || held.byteLength !== bytes.byteLength || held.some((byte, index) => byte !== bytes[index])) return undefined;
+        return this.stat(path);
+    }
+
+    /**
+     * Makes each folder of a path that isn't there, and returns the last one's id. A folder is made by its parent's id:
+     * OneDrive answers `400` to a folder made under the app folder's name or under a path.
+     */
+    private async _createFolders(path: string): Promise<string>
+    {
+        this._appFolderId ??= idOf(await this._json('GET', `${APP_FOLDER}?$select=id`, 'GET item'), 'GET item');
+        let parentId = this._appFolderId;
+        let parentPath = '';
         for (const name of path.split('/'))
         {
+            const folderPath = parentPath === '' ? name : `${parentPath}/${name}`;
             try
             {
-                await this._json('POST', childrenUrl(parent), 'POST children', { name, folder: {}, '@microsoft.graph.conflictBehavior': 'fail' });
+                parentId = idOf(await this._json('POST', `${DRIVE}/items/${parentId}/children`, 'POST children', {
+                    name,
+                    folder: {},
+                    '@microsoft.graph.conflictBehavior': 'fail',
+                }), 'POST children');
             }
             catch (error)
             {
                 if (!isConflict(error)) throw error;
+                // Another device made it at the same moment, or it is there already.
+                const there = await this.stat(folderPath);
+                if (there === undefined) throw error;
+                parentId = there.id;
             }
-            parent = parent === '' ? name : `${parent}/${name}`;
+            parentPath = folderPath;
         }
+        return parentId;
     }
 
     /** A call with a JSON body, or none, and the answer's JSON, unchecked. */
@@ -242,9 +278,10 @@ export class OneDriveClient
 
     /**
      * Sends a request with the current access token, and returns its successful answer. Asks for a new token once when
-     * Microsoft refuses the token, and waits out a rate limit, or a service that is busy, a few times.
+     * Microsoft refuses the token, and waits out a rate limit, or a service that is busy, a few times, calling `onRetry`
+     * before each.
      */
-    private async _authorized(send: (token: string) => Promise<TimedAnswer>): Promise<TimedAnswer>
+    private async _authorized(send: (token: string) => Promise<TimedAnswer>, onRetry?: () => void): Promise<TimedAnswer>
     {
         let token = await this._accessToken();
         let askedAgain = false;
@@ -261,15 +298,37 @@ export class OneDriveClient
                 token = await this._accessToken(token);
                 continue;
             }
-            if ((response.status === 429 || response.status === 503) && retries < MAX_RATE_LIMIT_RETRIES)
+            if (isBusy(response.status, error) && retries < MAX_RATE_LIMIT_RETRIES)
             {
                 retries++;
+                onRetry?.();
                 await delay(error.retryAfterSeconds * 1000);
                 continue;
             }
             throw transportError(response.status, error);
         }
     }
+}
+
+/**
+ * Whether a create-only write that failed with `error` may have made its file anyway: OneDrive answered `409
+ * resourceModified` or `503` after making it, or answered a retry that the file is there, which an earlier attempt made.
+ */
+function mayHaveWritten(error: unknown, sentAgain: boolean): boolean
+{
+    if (!(error instanceof SyncTransportError)) return false;
+    if (isConflict(error)) return sentAgain;
+    return error.status === 503 || (error.status === 409 && error.code === 'resourceModified');
+}
+
+/**
+ * Whether OneDrive turned a call down for a moment: a rate limit, a service that is busy, or `409 resourceModified`,
+ * which it answers a write into a folder another write was changing just before. No call here is conditional on a
+ * file's version, so that answer never means the content conflicts, only that the call may be sent again.
+ */
+function isBusy(status: number, error: ApiError): boolean
+{
+    return status === 429 || status === 503 || (status === 409 && error.code === 'resourceModified');
 }
 
 /** Whether OneDrive turned a call down because there is nothing at the path. */
@@ -354,6 +413,14 @@ function parseJson(endpoint: string, text: string): unknown
         if (error instanceof SyntaxError) throw new SyncProtocolError(`OneDrive answered ${endpoint} with a body that isn't JSON.`);
         throw error;
     }
+}
+
+/** The id an answer gives for an item. */
+function idOf(value: unknown, endpoint: string): string
+{
+    const id = isRecord(value) ? value['id'] : undefined;
+    if (typeof id !== 'string' || id === '') throw new SyncProtocolError(`OneDrive answered ${endpoint} without an id.`);
+    return id;
 }
 
 function fileOf(value: unknown, endpoint: string): OneDriveFile
