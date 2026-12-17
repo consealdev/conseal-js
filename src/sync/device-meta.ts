@@ -3,6 +3,7 @@
 import { fromBase64, seal, toBase64, unseal } from '../core/index.js';
 import type { DeviceMeta } from './circle-transport.js';
 import { toArrayBuffer, type EncodedSealedMeta } from './encoding.js';
+import { aekList } from './key-history.js';
 
 /** The longest name and platform a device may give. The server can't read them, so the client keeps the limits. */
 const MAX_NAME_LENGTH = 256;
@@ -46,22 +47,31 @@ export async function sealDeviceMeta(aek: CryptoKey, deviceId: string, meta: Dev
 }
 
 /**
- * Opens a device's sealed name and platform. A value that doesn't open gives neither: one written without the AEK,
- * moved from another device or altered.
+ * Opens a device's sealed name and platform, under the AEK or the first of the circle's AEKs that opens it. A value
+ * that doesn't open gives neither: one written without the AEK, moved from another device or altered.
  */
-export async function openDeviceMeta(aek: CryptoKey, deviceId: string, sealed: EncodedSealedMeta | undefined): Promise<DeviceMeta>
+export async function openDeviceMeta(
+    aek: CryptoKey | readonly CryptoKey[],
+    deviceId: string,
+    sealed: EncodedSealedMeta | undefined,
+): Promise<DeviceMeta>
 {
     if (sealed === undefined) return {};
     let value: unknown;
-    try
+    for (const key of aekList(aek))
     {
-        const plaintext = await unseal(aek, toArrayBuffer(fromBase64(sealed.ciphertext)), fromBase64(sealed.iv), additionalData(deviceId));
-        value = JSON.parse(DECODER.decode(plaintext));
+        try
+        {
+            const plaintext = await unseal(key, toArrayBuffer(fromBase64(sealed.ciphertext)), fromBase64(sealed.iv), additionalData(deviceId));
+            value = JSON.parse(DECODER.decode(plaintext));
+            break;
+        }
+        catch
+        {
+            // Sealed under another AEK of the circle's, or not by the circle at all: try the next.
+        }
     }
-    catch
-    {
-        return {};
-    }
+    if (value === undefined) return {};
     if (typeof value !== 'object' || value === null) return {};
     const { name, platform } = value as Record<string, unknown>;
     return {

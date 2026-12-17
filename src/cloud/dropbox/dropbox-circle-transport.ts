@@ -2,14 +2,16 @@
 
 import type { JoinRequest } from '../../core/index.js';
 import type {
+    CircleHistory,
     CircleTransport,
     JoinStatus,
     NewCircle,
+    NewRotation,
     PendingJoinRequest,
     StoredDevice,
 } from '../../sync/circle-transport.js';
-import { isRecord, jsonBytes, parseJsonBytes } from '../../sync/cloud-files.js';
-import type { EncodedSealed, EncodedSealedMeta, EncodedWrappedAek } from '../../sync/encoding.js';
+import { historyFileStem, isRecord, jsonBytes, parseJsonBytes } from '../../sync/cloud-files.js';
+import type { EncodedSealed, EncodedSealedHistory, EncodedSealedMeta, EncodedWrappedAek } from '../../sync/encoding.js';
 import { SyncProtocolError, SyncTransportError } from '../../sync/errors.js';
 import {
     checkedFolder,
@@ -39,6 +41,20 @@ interface DeviceFile
     registeredAt?: string | undefined;
 }
 
+/** The commitment file: the circle's AEK commitment, and how many times a rotation has replaced the AEK. */
+interface CommitmentFile
+{
+    aekCommitment: string;
+    generation: number;
+}
+
+/** A history file: the sealed earlier AEKs, and the generation of the circle they were written for. */
+interface HistoryFile
+{
+    generation: number;
+    sealedHistory: EncodedSealedHistory;
+}
+
 /** A join request's file: the request, then its answer. */
 type JoinFile =
     | { status: 'pending' | 'denied'; request: JoinRequest }
@@ -48,9 +64,15 @@ type JoinFile =
  * A `CircleTransport` on the user's own Dropbox, with no server: the circle is files in `circle/` in the app's folder,
  * which the devices read and write with the user's own access token.
  *
- * - `circle/commitment.json`: the AEK commitment, written once, as a new file that Dropbox refuses to write over.
+ * - `circle/commitment.json`: the AEK commitment and the circle's generation, written as a new file that Dropbox
+ *   refuses to write over. Only a rotation writes it again, over the version it read, so two rotations of one
+ *   generation can't both take.
+ * - `circle/history/<commitment>.json`: the AEKs the circle held before the AEK with that commitment, sealed under it,
+ *   with the generation it was written for. Each rotation attempt has a file of its own, named from its commitment, so
+ *   an attempt that doesn't take can't write over the history of the one that did. A device that joins or recovers
+ *   reads the one the commitment file names, and a rotation that took deletes the others.
  * - `circle/devices/<deviceId>.json`: a device's wrapped AEK, its name and platform sealed under the AEK, and when it
- *   joined. Revoking deletes it.
+ *   joined. Revoking deletes it, and so does a rotation, for every device but the one that rotates.
  * - `circle/joins/<challengeId>.json`: a join request, then its answer, written over the request's version so only
  *   one device answers it. Its time is Dropbox's clock, the `serverReceivedAt` the ceremony takes, and it expires 5
  *   minutes after it; an approval starts a fresh 5 minutes for the joining device to finish. The joining device
@@ -67,7 +89,9 @@ type JoinFile =
  *
  * Every method throws `SyncTransportError` for an answer that isn't a success, and for a request the circle's rules
  * refuse, with the contract's status and code: `409 circle_exists`, `404 no_circle`, `404 unknown_join`,
- * `409 join_not_pending`, `410 join_expired`, `409 join_not_authorized`, `403 join_mismatch` and `409 last_device`.
+ * `409 join_not_pending`, `410 join_expired`, `409 join_not_authorized`, `403 join_mismatch`, `409 last_device`,
+ * `403 unknown_device` for a device whose file isn't there when it rotates or reads the history, and
+ * `409 stale_rotation`.
  * Revoking a device that is gone already succeeds, so a retry is safe. A `401` means the user has to sign in to
  * Dropbox again. A call Dropbox doesn't answer in time throws a `DOMException` named `TimeoutError`: a minute, plus a
  * second for each 10 kB it moves.
@@ -90,7 +114,7 @@ export class DropboxCircleTransport implements CircleTransport
         await this._client.upload(devicePath, 'overwrite', jsonBytes(deviceFile(circle.wrappedAek, circle.sealedMeta, undefined)));
         try
         {
-            await this._client.upload(this._commitmentPath(), 'add', jsonBytes({ aekCommitment: circle.aekCommitment }));
+            await this._client.upload(this._commitmentPath(), 'add', jsonBytes({ aekCommitment: circle.aekCommitment, generation: 0 }));
         }
         catch (error)
         {
@@ -102,11 +126,7 @@ export class DropboxCircleTransport implements CircleTransport
 
     public async getCommitment(): Promise<string | undefined>
     {
-        const file = await this._readJson(this._commitmentPath());
-        if (file === undefined) return undefined;
-        const commitment = isRecord(file.value) ? file.value['aekCommitment'] : undefined;
-        if (typeof commitment !== 'string') throw new SyncProtocolError('The circle\'s commitment file holds no commitment.');
-        return commitment;
+        return (await this._readCommitment())?.commitment.aekCommitment;
     }
 
     public async getWrappedAek(deviceId: string): Promise<EncodedWrappedAek | undefined>
@@ -231,6 +251,80 @@ export class DropboxCircleTransport implements CircleTransport
         await this._client.delete(this._devicePath(deviceId));
     }
 
+    /**
+     * Replaces the circle's AEK. The files go in an order that a rotation cut short leaves safe to run again: the
+     * history, then the commitment, which is the step that counts, then the caller's own device file, then the other
+     * devices' files and the waiting joins, which go last, so no device is revoked by a rotation that didn't take. The
+     * history has a file of its own for each attempt, so one that stops there writes over nothing. The commitment is
+     * written over the version read: another rotation that got there first leaves this one a `409 stale_rotation`. A
+     * rotation sent again after it took, with the same commitment and generation, goes on from the commitment.
+     */
+    public async rotateCircle(rotation: NewRotation, callerId: string): Promise<void>
+    {
+        const devicePath = this._devicePath(callerId);
+        const own = await this._readDevice(devicePath, callerId);
+        if (own === undefined) throw unknownDevice();
+
+        const read = await this._readCommitment();
+        if (read === undefined) throw new SyncTransportError(404, { code: 'no_circle', message: 'The account has no circle.' });
+        const { commitment, file } = read;
+
+        const done = commitment.generation === rotation.generation && commitment.aekCommitment === rotation.aekCommitment;
+        if (!done && commitment.generation + 1 !== rotation.generation) throw staleRotation();
+
+        const history: HistoryFile = { generation: rotation.generation, sealedHistory: rotation.sealedHistory };
+        const historyPath = this._historyPath(rotation.aekCommitment);
+        await this._client.upload(historyPath, 'overwrite', jsonBytes(history));
+        if (!done)
+        {
+            const mode: UploadMode = { '.tag': 'update', update: file.rev };
+            const next: CommitmentFile = { aekCommitment: rotation.aekCommitment, generation: rotation.generation };
+            try
+            {
+                await this._client.upload(this._commitmentPath(), mode, jsonBytes(next));
+            }
+            catch (error)
+            {
+                if (isConflict(error)) throw staleRotation();
+                throw error;
+            }
+        }
+        await this._client.upload(devicePath, 'overwrite', jsonBytes(deviceFile(rotation.wrappedAek, rotation.sealedMeta ?? own.sealedMeta, own.registeredAt)));
+
+        for (const device of await this._listFiles(`${this._folder}/devices`))
+        {
+            const deviceId = idOf(device.name, UUID);
+            if (deviceId !== undefined && deviceId !== callerId) await this._client.delete(this._devicePath(deviceId));
+        }
+        for (const join of await this._listFiles(`${this._folder}/joins`))
+        {
+            const challengeId = idOf(join.name, CHALLENGE_ID);
+            if (challengeId !== undefined) await this._client.delete(this._joinPath(challengeId));
+        }
+        for (const earlier of await this._listFiles(`${this._folder}/history`))
+        {
+            if (`${this._folder}/history/${earlier.name}` !== historyPath) await this._client.delete(`${this._folder}/history/${earlier.name}`);
+        }
+    }
+
+    /**
+     * The circle's generation, from the commitment file, and the history written for its commitment. Undefined when
+     * there is none, as for a circle that was never rotated.
+     */
+    public async getHistory(callerId: string): Promise<CircleHistory>
+    {
+        if (await this._readDevice(this._devicePath(callerId), callerId) === undefined) throw unknownDevice();
+        const read = await this._readCommitment();
+        if (read === undefined) throw new SyncTransportError(404, { code: 'no_circle', message: 'The account has no circle.' });
+        const { generation, aekCommitment } = read.commitment;
+
+        const file = await this._readJson(this._historyPath(aekCommitment));
+        if (file === undefined) return { generation, sealedHistory: undefined };
+        const history = historyOf(file.value);
+        if (history === undefined) throw new SyncProtocolError('The circle\'s history file holds no history.');
+        return { generation, sealedHistory: history.generation === generation ? history.sealedHistory : undefined };
+    }
+
     /** Answers a pending request, writing over the version read, so a request another device answered meanwhile isn't answered twice. */
     private async _answer(challengeId: string, answer: (request: JoinRequest) => JoinFile): Promise<void>
     {
@@ -271,6 +365,16 @@ export class DropboxCircleTransport implements CircleTransport
         return device;
     }
 
+    /** The commitment file, with the version it was read at, or undefined when the circle has none. */
+    private async _readCommitment(): Promise<{ commitment: CommitmentFile; file: DropboxFile } | undefined>
+    {
+        const read = await this._readJson(this._commitmentPath());
+        if (read === undefined) return undefined;
+        const commitment = commitmentOf(read.value);
+        if (commitment === undefined) throw new SyncProtocolError('The circle\'s commitment file holds no commitment.');
+        return { commitment, file: read.file };
+    }
+
     private async _readJson(path: string): Promise<{ value: unknown; file: DropboxFile } | undefined>
     {
         const download = await this._client.download(path);
@@ -307,6 +411,13 @@ export class DropboxCircleTransport implements CircleTransport
         return `${this._folder}/commitment.json`;
     }
 
+    private _historyPath(aekCommitment: string): string
+    {
+        const stem = historyFileStem(aekCommitment);
+        if (stem === undefined) throw new SyncProtocolError('The circle\'s commitment isn\'t the base64 of 32 bytes.');
+        return `${this._folder}/history/${stem}.json`;
+    }
+
     private _devicePath(deviceId: string): string
     {
         if (!UUID.test(deviceId)) throw new SyncTransportError(400, { code: 'invalid_request', message: 'A device id is a UUID in lowercase.' });
@@ -324,6 +435,16 @@ export class DropboxCircleTransport implements CircleTransport
 function newChallengeId(): string
 {
     return [...crypto.getRandomValues(new Uint8Array(16))].map(byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function unknownDevice(): SyncTransportError
+{
+    return new SyncTransportError(403, { code: 'unknown_device', message: 'The circle has no such device.' });
+}
+
+function staleRotation(): SyncTransportError
+{
+    return new SyncTransportError(409, { code: 'stale_rotation', message: 'The circle was rotated since this device read it.' });
 }
 
 function joinExpired(): SyncTransportError
@@ -366,6 +487,23 @@ function idOf(name: string, pattern: RegExp): string | undefined
 {
     const id = name.endsWith('.json') ? name.slice(0, -'.json'.length) : '';
     return pattern.test(id) ? id : undefined;
+}
+
+function commitmentOf(value: unknown): CommitmentFile | undefined
+{
+    if (!isRecord(value)) return undefined;
+    const { aekCommitment, generation } = value;
+    if (typeof aekCommitment !== 'string' || typeof generation !== 'number' || !Number.isInteger(generation) || generation < 0) return undefined;
+    return { aekCommitment, generation };
+}
+
+function historyOf(value: unknown): HistoryFile | undefined
+{
+    if (!isRecord(value) || !isRecord(value['sealedHistory'])) return undefined;
+    const { generation } = value;
+    const { ciphertext, iv } = value['sealedHistory'];
+    if (typeof generation !== 'number' || !Number.isInteger(generation) || typeof ciphertext !== 'string' || typeof iv !== 'string') return undefined;
+    return { generation, sealedHistory: { ciphertext, iv } };
 }
 
 function deviceFile(wrappedAek: EncodedWrappedAek, sealedMeta: EncodedSealedMeta | undefined, registeredAt: string | undefined): DeviceFile

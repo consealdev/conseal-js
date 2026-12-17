@@ -20,16 +20,25 @@ import {
 import { IndexedDbCircleStore, type CircleStore } from './circle-store.js';
 import type { CircleTransport, DeviceInfo, DeviceMeta, PendingJoinRequest } from './circle-transport.js';
 import { checkDeviceMeta, openDeviceMeta, sealDeviceMeta } from './device-meta.js';
-import { decodeWrappedAek, encodeSealed, encodeWrappedAek, type EncodedWrappedAek } from './encoding.js';
+import {
+    decodeWrappedAek,
+    encodeSealed,
+    encodeWrappedAek,
+    type EncodedSealedHistory,
+    type EncodedWrappedAek,
+} from './encoding.js';
 import {
     CommitmentMismatchError,
     DeviceNotRegisteredError,
     JoinExpiredError,
+    KeyHistoryError,
     LockedError,
     WrongPassphraseError,
 } from './errors.js';
 import { JoinSession } from './join-session.js';
+import { openHistory, sealHistory, type HistoryEntry } from './key-history.js';
 import { sealPassphraseCheck } from './passphrase-check.js';
+import { PendingRotation } from './rotation.js';
 
 /** How long a join request can wait for approval, by the server's clock. conseal's `authorizeJoin` enforces the same. */
 const JOIN_TTL_MS = 5 * 60 * 1000;
@@ -58,12 +67,23 @@ export interface DeriveKeyOptions
     extractable?: boolean | undefined;
 }
 
-/** The AEK a client with `aekInMemory` holds while unlocked, and the material its derived keys come from. */
+/** An AEK a client with `aekInMemory` holds while unlocked, and the material its derived keys come from. */
 interface HeldAek
 {
     aek: CryptoKey;
     material: CryptoKey;
 }
+
+/** The circle's earlier AEKs as this device holds them: sealed under the current AEK, as the circle keeps them, and opened. */
+interface KeyHistory
+{
+    /** Undefined for a circle never rotated. */
+    sealed?: EncodedSealedHistory | undefined;
+    /** Every earlier generation, newest first. */
+    entries: HistoryEntry[];
+}
+
+const NO_HISTORY: KeyHistory = { entries: [] };
 
 /**
  * Where this device stands with the circle:
@@ -112,7 +132,8 @@ export class CircleClient
     private readonly _transport: CircleTransport;
     private readonly _store: CircleStore;
     private readonly _aekInMemory: boolean;
-    private _held: HeldAek | undefined;
+    /** The current AEK first, then the earlier ones, newest first. */
+    private _held: HeldAek[] | undefined;
 
     constructor(options: CircleClientOptions)
     {
@@ -131,6 +152,15 @@ export class CircleClient
     public deviceId(): Promise<string | undefined>
     {
         return this._store.get<string>('deviceId');
+    }
+
+    /**
+     * How many times the circle's AEK was replaced, as of the AEK this device holds: 0 for a circle never rotated. A
+     * device that holds an older AEK than the circle's was revoked by the rotation, and joins again.
+     */
+    public async generation(): Promise<number>
+    {
+        return await this._store.get<number>('generation') ?? 0;
     }
 
     /** Where this device stands, from what it holds locally. `isRegistered` asks the server. */
@@ -170,7 +200,7 @@ export class CircleClient
             wrappedAek: encodeWrappedAek(wrappedAEK),
             sealedMeta: await sealDeviceMeta(aek, deviceId, deviceMeta),
         });
-        await this._keep(deviceId, secretKey, wrappedAEK, aek, commitment);
+        await this._keep(deviceId, secretKey, wrappedAEK, aek, commitment, NO_HISTORY);
         return { mnemonic, deviceId, aekCommitment: commitment };
     }
 
@@ -187,7 +217,7 @@ export class CircleClient
             // A device from before it kept its commitment works it out once, from the AEK it holds.
             await this._store.put('aekCommitment', await commitmentOf(aek));
         }
-        await this._hold(aek);
+        await this._hold(aek, await this._storedHistory(aek));
     }
 
     /**
@@ -211,7 +241,7 @@ export class CircleClient
         {
             throw new CommitmentMismatchError('This key isn\'t the circle\'s AEK.');
         }
-        await this._hold(aek);
+        await this._hold(aek, await this._storedHistory(aek));
     }
 
     /**
@@ -254,23 +284,44 @@ export class CircleClient
             throw new TypeError('deriveKey: an extractable key needs the passphrase, so its bytes never come out without it.');
         }
         const material = options.passphrase === undefined
-            ? this._heldMaterial()
+            ? this._heldMaterials()[0]
             : await derivationMaterial(await this.extractableAek(options.passphrase));
-        // The AEK is uniformly random, so an empty salt will do; the label gives the domain separation.
-        return crypto.subtle.deriveKey(
-            { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: new TextEncoder().encode(`conseal-derived-key-v1:${purpose}`) },
-            material,
-            { name: 'AES-GCM', length: 256 },
-            options.extractable ?? false,
-            ['encrypt', 'decrypt'],
-        );
+        if (material === undefined) throw new LockedError('The circle is locked on this device. Unlock it first.');
+        return deriveFrom(material, purpose, options.extractable ?? false);
+    }
+
+    /**
+     * The keys `deriveKey` gives for `purpose`, one for each AEK the circle has held: the current AEK's first, then
+     * each earlier one's, newest first. After a rotation, what an app sealed under a derived key opens with the key of
+     * the AEK that was current then, so open with these in turn and seal with the first. The keys are non-extractable.
+     *
+     * The options and the errors are `deriveKey`'s, with `passphrase` opening the AEK and the earlier ones from it.
+     */
+    public async deriveKeys(purpose: string, options: { passphrase?: string | undefined } = {}): Promise<CryptoKey[]>
+    {
+        if (purpose === '') throw new TypeError('deriveKeys: a purpose is required, so keys for different uses stay apart.');
+        if (options.passphrase === undefined)
+        {
+            const materials = this._heldMaterials();
+            if (materials.length === 0) throw new LockedError('The circle is locked on this device. Unlock it first.');
+            return Promise.all(materials.map(material => deriveFrom(material, purpose, false)));
+        }
+        const aek = await this.extractableAek(options.passphrase);
+        const { entries } = await this._storedHistory(aek);
+        const materials = [await derivationMaterial(aek), ...await Promise.all(entries.map(entry => rawMaterial(entry.aek)))];
+        return Promise.all(materials.map(material => deriveFrom(material, purpose, false)));
     }
 
     /** Forgets the unlocked AEK. The device keeps its keys and unlocks again with its passphrase. */
     public async lock(): Promise<void>
     {
-        if (this._aekInMemory) this._held = undefined;
-        else await this._store.delete('aek');
+        if (this._aekInMemory)
+        {
+            this._held = undefined;
+            return;
+        }
+        await this._store.delete('aek');
+        await this._store.delete('pastAeks');
     }
 
     /** The AEK, for sealing the user's data. Throws `LockedError` until the device is unlocked. */
@@ -279,6 +330,18 @@ export class CircleClient
         const aek = await this._unlockedAek();
         if (!aek) throw new LockedError('The circle is locked on this device. Unlock it first.');
         return aek;
+    }
+
+    /**
+     * The AEKs the circle held before its current one, newest first, as non-extractable keys: empty for a circle never
+     * rotated. Open what was sealed before a rotation with these after `aek()`, and seal only with `aek()`. Throws
+     * `LockedError` until the device is unlocked.
+     */
+    public async pastAeks(): Promise<CryptoKey[]>
+    {
+        await this.aek();
+        if (this._aekInMemory) return (this._held ?? []).slice(1).map(held => held.aek);
+        return await this._store.get<CryptoKey[]>('pastAeks') ?? [];
     }
 
     /**
@@ -312,7 +375,7 @@ export class CircleClient
         const wrapped = await wrapKey(newPassphrase, aek, secretKey);
 
         await this._transport.saveWrappedAek(deviceId, encodeWrappedAek(wrapped), await sealDeviceMeta(aek, deviceId, deviceMeta));
-        await this._keep(deviceId, secretKey, wrapped, aek, commitment);
+        await this._keep(deviceId, secretKey, wrapped, aek, commitment, await this._circleHistory(deviceId, aek));
 
         if (options.revokeOtherDevices)
         {
@@ -357,7 +420,7 @@ export class CircleClient
                 const aek = await unwrapAek(passphrase, wrapped, secretKey);
                 const sealedMeta = await sealDeviceMeta(aek, request.deviceId, deviceMeta);
                 await this._transport.saveWrappedAek(request.deviceId, encodeWrappedAek(wrapped), sealedMeta, challengeId);
-                await this._keep(request.deviceId, secretKey, wrapped, aek, aekCommitment);
+                await this._keep(request.deviceId, secretKey, wrapped, aek, aekCommitment, await this._circleHistory(request.deviceId, aek));
             },
         });
     }
@@ -434,11 +497,12 @@ export class CircleClient
     public async devices(): Promise<CircleDevice[]>
     {
         const aek = await this.aek();
+        const keys = [aek, ...await this.pastAeks()];
         const current = await this._callerId();
         const devices = await this._transport.listDevices(current);
         return Promise.all(devices.map(async ({ deviceId, sealedMeta, registeredAt }) => ({
             deviceId,
-            ...await openDeviceMeta(aek, deviceId, sealedMeta),
+            ...await openDeviceMeta(keys, deviceId, sealedMeta),
             registeredAt,
             current: deviceId === current,
         })));
@@ -446,12 +510,58 @@ export class CircleClient
 
     /**
      * Revokes a device: a server refuses it from then on, so a device that follows the contract stops syncing. It keeps
-     * the AEK it already holds, so revoking isn't the same as taking the key back. Names this device to the server, as
-     * `pendingJoins` does.
+     * the AEK it already holds, so revoking isn't the same as taking the key back: `startRotation` does that, for what
+     * is written after it. Names this device to the server, as `pendingJoins` does.
      */
     public async revokeDevice(deviceId: string): Promise<void>
     {
         return this._transport.revokeDevice(deviceId, await this._callerId());
+    }
+
+    /**
+     * Starts replacing the circle's AEK, with or without revoking a device: a new AEK from new words, which seals what
+     * is written from then on. Nothing is sent yet. Show `mnemonic` of the result once, have the user write the words
+     * down, and call `confirm` on it. The passphrase is this device's, and a wrong one throws `WrongPassphraseError`.
+     *
+     * Confirming revokes every other device, which joins again through the ceremony: it shows a code that covers the
+     * new commitment, and the user approves it here by comparing codes. The earlier AEKs are kept, sealed under the new
+     * one, so every device that holds the new AEK still opens what was sealed under them. A device revoked before the
+     * rotation holds none of the new AEK, and opens nothing written after it. What it already holds stays open to it.
+     *
+     * Throws `DeviceNotRegisteredError` on a device that isn't in the circle.
+     */
+    public async startRotation(passphrase: string): Promise<PendingRotation>
+    {
+        const deviceId = await this._callerId();
+        const { secretKey, wrapped } = await this._ownKeys();
+        const current = await unwrapAek(passphrase, wrapped, secretKey);
+        const history = await this._storedHistory(current);
+        const generation = history.entries.length;
+
+        const own = (await this._transport.listDevices(deviceId)).find(device => device.deviceId === deviceId);
+        const meta = await openDeviceMeta(current, deviceId, own?.sealedMeta);
+
+        const mnemonic = generateMnemonic();
+        const { wrappedAEK, aekCommitment } = await initCircle(mnemonic, passphrase, secretKey);
+        const next = await unwrapAek(passphrase, wrappedAEK, secretKey);
+        const commitment = toBase64(aekCommitment);
+        const earlier: HistoryEntry[] = [
+            { generation, aek: new Uint8Array(await crypto.subtle.exportKey('raw', current)) },
+            ...history.entries,
+        ];
+
+        return new PendingRotation(mnemonic, async () => {
+            const sealedHistory = await sealHistory(next, earlier);
+            await this._transport.rotateCircle({
+                generation: generation + 1,
+                aekCommitment: commitment,
+                wrappedAek: encodeWrappedAek(wrappedAEK),
+                sealedMeta: await sealDeviceMeta(next, deviceId, meta),
+                sealedHistory,
+            }, deviceId);
+            await this._keep(deviceId, secretKey, wrappedAEK, next, commitment, { sealed: sealedHistory, entries: earlier });
+            return { generation: generation + 1, aekCommitment: commitment };
+        });
     }
 
     /** This device's id, which the routes only a member calls are sent with. */
@@ -488,49 +598,95 @@ export class CircleClient
         return { secretKey, wrapped: decodeWrappedAek(encoded) };
     }
 
-    /** Keeps a device's keys, and the commitment it took the AEK with, and unlocks it with the AEK, given extractable. */
+    /**
+     * The circle's key history as the circle keeps it, read once this device is in the circle: the AEKs before the
+     * current one, which only the current AEK opens. A circle never rotated has none.
+     *
+     * @throws KeyHistoryError when it doesn't open under this AEK, or isn't the circle's: it must match the generation.
+     */
+    private async _circleHistory(deviceId: string, aek: CryptoKey): Promise<KeyHistory>
+    {
+        const { generation, sealedHistory } = await this._transport.getHistory(deviceId);
+        if (generation === 0) return NO_HISTORY;
+        if (sealedHistory === undefined)
+        {
+            throw new KeyHistoryError(`The circle is at generation ${generation} and holds no key history.`);
+        }
+        const entries = await openHistory(aek, sealedHistory);
+        if (entries.length !== generation)
+        {
+            throw new KeyHistoryError(`The circle is at generation ${generation}, but its key history holds ${entries.length} earlier keys.`);
+        }
+        return { sealed: sealedHistory, entries };
+    }
+
+    /** The key history this device kept, opened with the AEK given extractable. */
+    private async _storedHistory(aek: CryptoKey): Promise<KeyHistory>
+    {
+        const sealed = await this._store.get<EncodedSealedHistory>('sealedHistory');
+        return sealed === undefined ? NO_HISTORY : { sealed, entries: await openHistory(aek, sealed) };
+    }
+
+    /**
+     * Keeps a device's keys, the commitment it took the AEK with and the key history, and unlocks it with the AEK, given
+     * extractable.
+     */
     private async _keep(
         deviceId: string,
         secretKey: Uint8Array,
         wrapped: WrappedAEK,
         aek: CryptoKey,
         aekCommitment: string,
+        history: KeyHistory,
     ): Promise<void>
     {
         await this._store.put('deviceId', deviceId);
         await this._store.put('secretKey', secretKey);
         await this._store.put('wrappedAek', encodeWrappedAek(wrapped));
         await this._store.put('aekCommitment', aekCommitment);
-        await this._hold(aek);
+        await this._store.put('generation', history.entries.length);
+        if (history.sealed === undefined) await this._store.delete('sealedHistory');
+        else await this._store.put('sealedHistory', history.sealed);
+        await this._hold(aek, history);
     }
 
     /**
-     * Unlocks the device with the AEK, given extractable: it keeps a copy whose bytes can't be read, in memory with the
-     * material its derived keys come from, or in the store.
+     * Unlocks the device with the AEK, given extractable, and the earlier ones from the history: it keeps copies whose
+     * bytes can't be read, in memory with the material their derived keys come from, or in the store.
      */
-    private async _hold(aek: CryptoKey): Promise<void>
+    private async _hold(aek: CryptoKey, history: KeyHistory): Promise<void>
     {
         const raw = await crypto.subtle.exportKey('raw', aek);
-        const unlocked = await importAesKey(raw);
-        if (this._aekInMemory) this._held = { aek: unlocked, material: await derivationMaterial(aek) };
-        else await this._store.put('aek', unlocked);
+        const rawEarlier = history.entries.map(entry => entry.aek);
+        if (this._aekInMemory)
+        {
+            this._held = await Promise.all([raw, ...rawEarlier].map(async bytes => ({
+                aek: await importAesKey(bytes),
+                material: await rawMaterial(bytes),
+            })));
+            return;
+        }
+        await this._store.put('aek', await importAesKey(raw));
+        await this._store.put('pastAeks', await Promise.all(rawEarlier.map(bytes => importAesKey(bytes))));
     }
 
     /** The unlocked AEK, wherever the client keeps it, or undefined while the device is locked. */
     private async _unlockedAek(): Promise<CryptoKey | undefined>
     {
-        return this._aekInMemory ? this._held?.aek : this._store.get<CryptoKey>('aek');
+        return this._aekInMemory ? this._held?.[0]?.aek : this._store.get<CryptoKey>('aek');
     }
 
-    /** What `deriveKey` derives from without a passphrase: the material held beside the AEK. */
-    private _heldMaterial(): CryptoKey
+    /**
+     * What `deriveKey` derives from without a passphrase: the material held beside each AEK, the current one's first.
+     * Empty while the device is locked.
+     */
+    private _heldMaterials(): CryptoKey[]
     {
         if (!this._aekInMemory)
         {
             throw new TypeError('deriveKey: pass the passphrase, or make the client with aekInMemory to derive from the unlocked AEK.');
         }
-        if (!this._held) throw new LockedError('The circle is locked on this device. Unlock it first.');
-        return this._held.material;
+        return (this._held ?? []).map(held => held.material);
     }
 }
 
@@ -543,7 +699,25 @@ async function commitmentOf(aek: CryptoKey): Promise<string>
 /** HKDF material from an AEK given extractable, which `deriveKey` derives its keys from. Its bytes can't be read. */
 async function derivationMaterial(aek: CryptoKey): Promise<CryptoKey>
 {
-    return crypto.subtle.importKey('raw', await crypto.subtle.exportKey('raw', aek), 'HKDF', false, ['deriveKey']);
+    return rawMaterial(new Uint8Array(await crypto.subtle.exportKey('raw', aek)));
+}
+
+/** HKDF material from an AEK's raw bytes. */
+function rawMaterial(raw: ArrayBuffer | Uint8Array): Promise<CryptoKey>
+{
+    return crypto.subtle.importKey('raw', raw as BufferSource, 'HKDF', false, ['deriveKey']);
+}
+
+/** A key for `purpose` from an AEK's material. The AEK is uniformly random, so an empty salt will do; the label gives the domain separation. */
+function deriveFrom(material: CryptoKey, purpose: string, extractable: boolean): Promise<CryptoKey>
+{
+    return crypto.subtle.deriveKey(
+        { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: new TextEncoder().encode(`conseal-derived-key-v1:${purpose}`) },
+        material,
+        { name: 'AES-GCM', length: 256 },
+        extractable,
+        ['encrypt', 'decrypt'],
+    );
 }
 
 /**

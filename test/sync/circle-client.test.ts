@@ -73,6 +73,8 @@ function rewritten(server: FakeCircleServer, answers: Partial<CircleTransport>):
         denyJoin: (challengeId, callerId) => honest.denyJoin(challengeId, callerId),
         listDevices: callerId => honest.listDevices(callerId),
         revokeDevice: (deviceId, callerId) => honest.revokeDevice(deviceId, callerId),
+        rotateCircle: (rotation, callerId) => honest.rotateCircle(rotation, callerId),
+        getHistory: callerId => honest.getHistory(callerId),
         ...answers,
     };
 }

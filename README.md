@@ -80,6 +80,18 @@ await session.check();                                           // poll until t
 await session.finish(passphrase);                                // the new device is in the circle and unlocked
 ```
 
+A device that is lost or stolen is revoked by replacing the circle's key. The user gets 24 new words, writes them down,
+and confirms; every other device is revoked, and joins again with the steps above:
+
+```ts
+const rotation = await trustedDevice.startRotation(passphrase);  // nothing is sent yet; show rotation.mnemonic once
+await rotation.confirm();                                        // once the user confirms the words are written down
+```
+
+Records written before the rotation stay under the old key and still open: the devices keep the old keys, sealed under
+the new one, and a record moves to the new key the next time it is written. A device that holds only an old key opens
+nothing written after the rotation. The new words recover everything; the old words are refused.
+
 ## Syncing through the user's Dropbox
 
 The browser signs in to the user's Dropbox, with no app secret, and keeps the tokens on the device. The transports read and

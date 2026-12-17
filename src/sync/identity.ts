@@ -5,23 +5,56 @@ import { KeyringError } from './errors.js';
 import { isPlainObject } from './values.js';
 
 /**
- * The collection the contract reserves for the user's identity, and the engine's own: it holds one record, the
- * keyring, which carries the identity's key pairs to every device in the circle. It is both the collection's name on
- * the device and its id on the wire. Its leading `_` is the mark of the engine's collections, which no app collection
- * may use in either.
+ * The collection the contract reserves for the user's identity, and the engine's own: it holds one record for each
+ * generation of the circle's key, the keyring, which carries the identity's key pairs to every device in the circle.
+ * It is both the collection's name on the device and its id on the wire. Its leading `_` is the mark of the engine's
+ * collections, which no app collection may use in either.
  */
 export const KEYRING_COLLECTION = '_keyring';
 
 /** What starts the name and the id of every collection that is the engine's own, and of no app collection. */
 export const ENGINE_COLLECTION_PREFIX = '_';
 
-/** The keyring's fixed id: two devices that create it at once write the same record, so one push conflicts. */
+/** The generation 0 keyring's fixed id: two devices that create it at once write the same record, so one push conflicts. */
 export const KEYRING_RECORD_ID = '00000000-0000-4000-8000-000000000000';
+
+/**
+ * The id of the keyring for a generation of the circle's key: generation 0 has `KEYRING_RECORD_ID`, and generation n
+ * the same id with n as 12 hex digits in its last group. It is fixed for the generation, so two devices that create it
+ * at once write the same record. Each is written once: a rotation makes a new one, and the earlier ones stay.
+ */
+export function keyringRecordId(generation: number): string
+{
+    if (!Number.isInteger(generation) || generation < 0 || generation > 0xffffffffffff)
+    {
+        throw new RangeError('keyringRecordId: the generation isn\'t a whole number from 0 to 2^48 - 1.');
+    }
+    return `${KEYRING_RECORD_ID.slice(0, 24)}${generation.toString(16).padStart(12, '0')}`;
+}
 
 export const KEYRING_SCHEMA_VERSION = 1;
 
 /** The user's identity: the same key pairs on every device in their circle. The private keys can't be exported. */
-export interface Identity
+export interface Identity extends IdentityPairs
+{
+    /** The generation of the circle's key this identity belongs to: 0 for a circle never rotated. */
+    generation: number;
+    /**
+     * The identities of the earlier generations, newest first: a rotation of the circle's key gives a new identity,
+     * and the old pairs stay, so a message sealed to an old public key still opens, and a signature made with an
+     * old one still checks. Only those this device holds are listed.
+     */
+    past: PastIdentity[];
+}
+
+/** An identity of an earlier generation. */
+export interface PastIdentity extends IdentityPairs
+{
+    generation: number;
+}
+
+/** The two key pairs of an identity. */
+export interface IdentityPairs
 {
     /** Messages to the user are sealed to `publicKey` with conseal's `sealMessage`, and opened with `unsealMessage`. */
     ecdh: CryptoKeyPair;
@@ -48,7 +81,7 @@ export async function newKeyring(): Promise<KeyringValue>
  *
  * @throws KeyringError when the value doesn't hold a P-256 key pair for each.
  */
-export async function openKeyring(value: object): Promise<Identity>
+export async function openKeyring(value: object): Promise<IdentityPairs>
 {
     const { ecdh, ecdsa } = value as Partial<KeyringValue>;
     try

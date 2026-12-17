@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 
 import type { JoinRequest } from '../core/index.js';
-import type { EncodedSealed, EncodedSealedMeta, EncodedWrappedAek } from './encoding.js';
+import type { EncodedSealed, EncodedSealedHistory, EncodedSealedMeta, EncodedWrappedAek } from './encoding.js';
 
 /**
  * What a device says about itself in the device list. `CircleClient` seals it under the AEK before any transport sees
@@ -32,11 +32,35 @@ export interface StoredDevice
 export interface NewCircle
 {
     deviceId: string;
-    /** SHA-256 of the raw AEK, base64. Written once: a server that lets it change allows key substitution. */
+    /** SHA-256 of the raw AEK, base64. Only a rotation changes it: a server that lets it change otherwise allows key substitution. */
     aekCommitment: string;
     wrappedAek: EncodedWrappedAek;
     /** The device's name and platform, sealed under the AEK; undefined when it gives neither. */
     sealedMeta?: EncodedSealedMeta | undefined;
+}
+
+/** What a device hands over to replace the circle's AEK. */
+export interface NewRotation
+{
+    /** The circle's generation after the rotation: the one it has, plus one. Any other is refused as a stale rotation. */
+    generation: number;
+    /** SHA-256 of the new raw AEK, base64. It replaces the circle's commitment, which only a rotation changes. */
+    aekCommitment: string;
+    /** The new AEK wrapped under the calling device's passphrase and Secret Key. */
+    wrappedAek: EncodedWrappedAek;
+    /** The calling device's name and platform, sealed under the new AEK; undefined keeps the ones stored. */
+    sealedMeta?: EncodedSealedMeta | undefined;
+    /** The AEKs the circle held before the new one, sealed under it. */
+    sealedHistory: EncodedSealedHistory;
+}
+
+/** The circle's generation, and the AEKs it held before its current one, sealed under it. */
+export interface CircleHistory
+{
+    /** How many times the circle's AEK was replaced: 0 for a circle never rotated. */
+    generation: number;
+    /** Undefined while the generation is 0. */
+    sealedHistory?: EncodedSealedHistory | undefined;
 }
 
 /** A join request waiting for approval, as the server holds it. */
@@ -102,4 +126,14 @@ export interface CircleTransport
     listDevices(callerId: string): Promise<StoredDevice[]>;
 
     revokeDevice(deviceId: string, callerId: string): Promise<void>;
+
+    /**
+     * Replaces the circle's AEK in one step: the commitment, the generation, the key history and the caller's wrapped
+     * AEK and name, with every other device revoked and the join requests waiting deleted. Throws
+     * `SyncTransportError` with `409 stale_rotation` when `rotation.generation` isn't the circle's plus one.
+     */
+    rotateCircle(rotation: NewRotation, callerId: string): Promise<void>;
+
+    /** The circle's generation and its key history, for a device that holds the current AEK to open. */
+    getHistory(callerId: string): Promise<CircleHistory>;
 }

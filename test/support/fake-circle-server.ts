@@ -1,12 +1,14 @@
 import type { JoinRequest } from '../../src/core/index.js';
 import type {
+    CircleHistory,
     CircleTransport,
     JoinStatus,
     NewCircle,
+    NewRotation,
     PendingJoinRequest,
     StoredDevice,
 } from '../../src/sync/circle-transport.js';
-import type { EncodedSealed, EncodedSealedMeta, EncodedWrappedAek } from '../../src/sync/encoding.js';
+import type { EncodedSealed, EncodedSealedHistory, EncodedSealedMeta, EncodedWrappedAek } from '../../src/sync/encoding.js';
 import { SyncTransportError } from '../../src/sync/errors.js';
 
 const JOIN_TTL_MS = 5 * 60 * 1000;
@@ -29,12 +31,17 @@ interface Challenge
 
 /**
  * One user's circle as an honest server keeps it, in memory, following conseal's circle API rules: the commitment
- * is written once, a challenge is authorized once and consumed once, requests expire by the server's clock, the
- * last device can't be revoked, and the routes only a member calls refuse a caller that isn't one.
+ * is written once and changes only by a rotation, which revokes every other device and waits for no one, a challenge
+ * is authorized once and consumed once, requests expire by the server's clock, the last device can't be revoked, and
+ * the routes only a member calls refuse a caller that isn't one.
  */
 export class FakeCircleServer
 {
     public commitment: string | undefined;
+    /** How many times a rotation replaced the commitment. */
+    public generation = 0;
+    /** The earlier AEKs, sealed under the current one, once a rotation has made them. */
+    public sealedHistory: EncodedSealedHistory | undefined;
     public readonly devices = new Map<string, Device>();
     public readonly challenges = new Map<string, Challenge>();
     /** Moves the server's clock, to expire requests. */
@@ -186,6 +193,30 @@ class FakeCircleTransport implements CircleTransport
         const active = [...this._server.devices.values()].filter(candidate => !candidate.revoked);
         if (active.length === 1 && !device.revoked) throw new Error('400: the last active device can\'t be revoked.');
         device.revoked = true;
+    }
+
+    public async rotateCircle(rotation: NewRotation, callerId: string): Promise<void>
+    {
+        this._member(callerId);
+        if (rotation.generation !== this._server.generation + 1)
+        {
+            throw new SyncTransportError(409, { code: 'stale_rotation' });
+        }
+        this._server.commitment = rotation.aekCommitment;
+        this._server.generation = rotation.generation;
+        this._server.sealedHistory = rotation.sealedHistory;
+        this._register(callerId, rotation.wrappedAek, rotation.sealedMeta);
+        for (const device of this._server.devices.values())
+        {
+            if (device.deviceId !== callerId) device.revoked = true;
+        }
+        this._server.challenges.clear();
+    }
+
+    public async getHistory(callerId: string): Promise<CircleHistory>
+    {
+        this._member(callerId);
+        return { generation: this._server.generation, sealedHistory: this._server.sealedHistory };
     }
 
     /** Stores a device as the contract says: a save without a sealed name and platform keeps the ones stored. */

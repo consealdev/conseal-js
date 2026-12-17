@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { OneDriveCircleTransport } from '../../../src/cloud/onedrive/onedrive-circle-transport.js';
+import { toBase64 } from '../../../src/core/index.js';
 import { CircleClient, type PendingJoin } from '../../../src/sync/circle-client.js';
 import { MemoryCircleStore } from '../../../src/sync/circle-store.js';
-import { SyncTransportError } from '../../../src/sync/errors.js';
+import type { NewRotation } from '../../../src/sync/circle-transport.js';
+import { historyFileStem } from '../../../src/sync/cloud-files.js';
+import { CommitmentMismatchError, KeyHistoryError, SyncProtocolError, SyncTransportError } from '../../../src/sync/errors.js';
+import { openRecord, sealRecord } from '../../../src/sync/record-envelope.js';
 import { FakeOneDrive } from '../../support/fake-onedrive.js';
 
 const PASSPHRASE = 'correct horse battery staple';
@@ -382,5 +386,281 @@ describe('OneDriveCircleTransport', () => {
         {
             expect(() => new OneDriveCircleTransport({ accessToken: async () => 'token-1', folder })).toThrow(TypeError);
         }
+    });
+
+    describe('rotating the circle\'s key', () => {
+        const COLLECTION = '7f3a9c21';
+        const RECORD = '3b2f6c1e-8d4a-4f0b-9c7e-5a1d2e3f4b6c';
+
+        /** A rotation the transport can take, with a commitment of its own: the server can't open what it carries. */
+        function rotation(generation: number): NewRotation
+        {
+            return {
+                generation,
+                aekCommitment: toBase64(crypto.getRandomValues(new Uint8Array(32))),
+                wrappedAek: { wrappedKey: 'd3JhcHBlZA==', salt: 'c2FsdA==' },
+                sealedHistory: { ciphertext: toBase64(crypto.getRandomValues(new Uint8Array(40))), iv: toBase64(crypto.getRandomValues(new Uint8Array(12))) },
+            };
+        }
+
+        function historyFile(next: NewRotation): string
+        {
+            return `${FOLDER}/circle/history/${historyFileStem(next.aekCommitment)}.json`;
+        }
+
+        function commitmentPath(generation: number): string
+        {
+            return `${FOLDER}/circle/${generation === 0 ? 'commitment.json' : `commitment.${generation}.json`}`;
+        }
+
+        /** The commitment file of the highest generation, which is the circle's commitment. */
+        function commitmentFile(onedrive: FakeOneDrive): { aekCommitment: string; generation: number }
+        {
+            const newest = onedrive.files(`${FOLDER}/circle`)
+                .map(path => /commitment(?:\.(\d+))?\.json$/.exec(path))
+                .flatMap(match => (match === null ? [] : [Number(match[1] ?? 0)]))
+                .reduce((highest, generation) => Math.max(highest, generation), 0);
+            return JSON.parse(text(onedrive.read(commitmentPath(newest)))) as { aekCommitment: string; generation: number };
+        }
+
+        it('writes the commitment as a file of generation 0, and gives no history for a circle that was never rotated', async () => {
+            const onedrive = new FakeOneDrive();
+            const phone = device(onedrive);
+            await phone.setup(PASSPHRASE, { name: 'phone' });
+
+            expect(commitmentFile(onedrive).generation).toBe(0);
+            expect(await transport(onedrive).getHistory((await phone.deviceId())!)).toEqual({ generation: 0, sealedHistory: undefined });
+        });
+
+        it('adds a commitment file for the generation, keeps the history in a file named for the commitment, and removes every other device and join', async () => {
+            const onedrive = new FakeOneDrive();
+            const { phone, laptop } = await phoneAndLaptop(onedrive);
+            await device(onedrive).startJoin({ name: 'tablet' });
+            const next = rotation(1);
+            const phoneId = (await phone.deviceId())!;
+
+            await transport(onedrive).rotateCircle(next, phoneId);
+
+            expect(commitmentFile(onedrive)).toEqual({ aekCommitment: next.aekCommitment, generation: 1 });
+            expect(await transport(onedrive).getCommitment()).toBe(next.aekCommitment);
+            expect(onedrive.files(`${FOLDER}/circle`)).toEqual([
+                `${FOLDER}/circle/commitment.json`,
+                `${FOLDER}/circle/commitment.1.json`,
+                historyFile(next),
+                `${FOLDER}/circle/devices/${phoneId}.json`,
+            ].sort());
+            expect(await transport(onedrive).getWrappedAek(phoneId)).toEqual(next.wrappedAek);
+            expect(await transport(onedrive).getWrappedAek((await laptop.deviceId())!)).toBeUndefined();
+            expect(await transport(onedrive).getHistory(phoneId)).toEqual({ generation: 1, sealedHistory: next.sealedHistory });
+        });
+
+        it('keeps the caller\'s sealed name and the time it joined', async () => {
+            const onedrive = new FakeOneDrive();
+            const { phone } = await phoneAndLaptop(onedrive);
+            const phoneId = (await phone.deviceId())!;
+            const path = `${FOLDER}/circle/devices/${phoneId}.json`;
+            const before = JSON.parse(text(onedrive.read(path))) as { sealedMeta: unknown; registeredAt: string };
+
+            await transport(onedrive).rotateCircle(rotation(1), phoneId);
+
+            const after = JSON.parse(text(onedrive.read(path))) as { sealedMeta: unknown; registeredAt: string };
+            expect(after.sealedMeta).toEqual(before.sealedMeta);
+            expect(after.registeredAt).toBe(before.registeredAt);
+        });
+
+        it('refuses a rotation that doesn\'t name the next generation, and writes nothing', async () => {
+            const onedrive = new FakeOneDrive();
+            const { phone } = await phoneAndLaptop(onedrive);
+            const before = onedrive.files(`${FOLDER}/circle`);
+
+            for (const generation of [0, 2, 7])
+            {
+                expect(await statusOf(transport(onedrive).rotateCircle(rotation(generation), (await phone.deviceId())!)))
+                    .toEqual({ status: 409, code: 'stale_rotation' });
+            }
+
+            expect(onedrive.files(`${FOLDER}/circle`)).toEqual(before);
+            expect(commitmentFile(onedrive).generation).toBe(0);
+        });
+
+        it('refuses a rotation from a device the circle doesn\'t have, and writes nothing', async () => {
+            const onedrive = new FakeOneDrive();
+            await phoneAndLaptop(onedrive);
+            const before = onedrive.files(`${FOLDER}/circle`);
+
+            expect(await statusOf(transport(onedrive).rotateCircle(rotation(1), crypto.randomUUID())))
+                .toEqual({ status: 403, code: 'unknown_device' });
+            expect(await statusOf(transport(onedrive).getHistory(crypto.randomUUID()))).toEqual({ status: 403, code: 'unknown_device' });
+
+            expect(onedrive.files(`${FOLDER}/circle`)).toEqual(before);
+        });
+
+        it('refuses a rotation on an account with no circle, whose devices it can\'t know', async () => {
+            const onedrive = new FakeOneDrive();
+
+            expect(await statusOf(transport(onedrive).rotateCircle(rotation(1), crypto.randomUUID())))
+                .toEqual({ status: 403, code: 'unknown_device' });
+        });
+
+        it('lets one of two rotations that start together take, and leaves the other a stale rotation', async () => {
+            const onedrive = new FakeOneDrive();
+            const { phone, laptop } = await phoneAndLaptop(onedrive);
+            const [a, b] = [rotation(1), rotation(1)];
+
+            const results = await Promise.allSettled([
+                transport(onedrive).rotateCircle(a, (await phone.deviceId())!),
+                transport(onedrive).rotateCircle(b, (await laptop.deviceId())!),
+            ]);
+
+            const taken = results.filter(result => result.status === 'fulfilled');
+            const refused = results.filter(result => result.status === 'rejected');
+            expect(taken).toHaveLength(1);
+            expect(refused).toHaveLength(1);
+            expect(refused[0]).toMatchObject({ reason: { status: 409, code: 'stale_rotation' } });
+            const winner = commitmentFile(onedrive).aekCommitment === a.aekCommitment ? a : b;
+            const winnerId = winner === a ? (await phone.deviceId())! : (await laptop.deviceId())!;
+            expect(await transport(onedrive).getHistory(winnerId)).toEqual({ generation: 1, sealedHistory: winner.sealedHistory });
+        });
+
+        it('goes on from the commitment when the same rotation is sent again, which finishes what a cut-short one left', async () => {
+            const onedrive = new FakeOneDrive();
+            const { phone, laptop } = await phoneAndLaptop(onedrive);
+            const next = rotation(1);
+            const phoneId = (await phone.deviceId())!;
+            await transport(onedrive).rotateCircle(next, phoneId);
+            // As if the first call stopped after the commitment: another device's file and a join are still there.
+            onedrive.write(`${FOLDER}/circle/devices/${await laptop.deviceId()}.json`, new TextEncoder().encode(JSON.stringify({ wrappedAek: { wrappedKey: 'AA==', salt: 'AA==' } })));
+            onedrive.write(`${FOLDER}/circle/joins/${'0'.repeat(32)}.json`, new TextEncoder().encode('{}'));
+
+            await transport(onedrive).rotateCircle(next, phoneId);
+
+            expect(onedrive.files(`${FOLDER}/circle`)).toEqual([
+                `${FOLDER}/circle/commitment.json`,
+                `${FOLDER}/circle/commitment.1.json`,
+                historyFile(next),
+                `${FOLDER}/circle/devices/${phoneId}.json`,
+            ].sort());
+            expect(commitmentFile(onedrive)).toEqual({ aekCommitment: next.aekCommitment, generation: 1 });
+        });
+
+        it('refuses another rotation for the generation that took', async () => {
+            const onedrive = new FakeOneDrive();
+            const { phone } = await phoneAndLaptop(onedrive);
+            const phoneId = (await phone.deviceId())!;
+            const first = rotation(1);
+            await transport(onedrive).rotateCircle(first, phoneId);
+
+            expect(await statusOf(transport(onedrive).rotateCircle(rotation(1), phoneId))).toEqual({ status: 409, code: 'stale_rotation' });
+
+            expect(commitmentFile(onedrive).aekCommitment).toBe(first.aekCommitment);
+            expect(onedrive.files(`${FOLDER}/circle/history`)).toEqual([historyFile(first)]);
+        });
+
+        it('keeps one history file: a rotation that took deletes the earlier ones', async () => {
+            const onedrive = new FakeOneDrive();
+            const { phone } = await phoneAndLaptop(onedrive);
+            const phoneId = (await phone.deviceId())!;
+            await transport(onedrive).rotateCircle(rotation(1), phoneId);
+            const second = rotation(2);
+
+            await transport(onedrive).rotateCircle(second, phoneId);
+
+            expect(onedrive.files(`${FOLDER}/circle/history`)).toEqual([historyFile(second)]);
+            expect(await transport(onedrive).getHistory(phoneId)).toEqual({ generation: 2, sealedHistory: second.sealedHistory });
+        });
+
+        it('keeps the earlier commitment files, so a rotation that is late can\'t make the file of a generation again', async () => {
+            const onedrive = new FakeOneDrive();
+            const { phone } = await phoneAndLaptop(onedrive);
+            const phoneId = (await phone.deviceId())!;
+            await transport(onedrive).rotateCircle(rotation(1), phoneId);
+            const second = rotation(2);
+            await transport(onedrive).rotateCircle(second, phoneId);
+
+            expect(onedrive.files(`${FOLDER}/circle`).filter(path => path.includes('/commitment'))).toEqual([
+                `${FOLDER}/circle/commitment.1.json`,
+                `${FOLDER}/circle/commitment.2.json`,
+                `${FOLDER}/circle/commitment.json`,
+            ]);
+            expect(await transport(onedrive).getCommitment()).toBe(second.aekCommitment);
+            expect(await statusOf(transport(onedrive).rotateCircle(rotation(1), phoneId))).toEqual({ status: 409, code: 'stale_rotation' });
+            expect(commitmentFile(onedrive)).toEqual({ aekCommitment: second.aekCommitment, generation: 2 });
+        });
+
+        it('refuses a commitment file that holds another generation than its name gives', async () => {
+            const onedrive = new FakeOneDrive();
+            const { phone } = await phoneAndLaptop(onedrive);
+            const next = rotation(1);
+            await transport(onedrive).rotateCircle(next, (await phone.deviceId())!);
+
+            onedrive.write(commitmentPath(1), new TextEncoder().encode(JSON.stringify({ aekCommitment: next.aekCommitment, generation: 4 })));
+
+            await expect(transport(onedrive).getCommitment()).rejects.toThrow(SyncProtocolError);
+        });
+
+        it('gives no history while the commitment names a generation whose history file isn\'t there', async () => {
+            const onedrive = new FakeOneDrive();
+            const { phone } = await phoneAndLaptop(onedrive);
+            const next = rotation(1);
+            await transport(onedrive).rotateCircle(next, (await phone.deviceId())!);
+
+            onedrive.remove(historyFile(next));
+
+            expect(await transport(onedrive).getHistory((await phone.deviceId())!)).toEqual({ generation: 1, sealedHistory: undefined });
+        });
+
+        it('gives no history from a file written for another generation', async () => {
+            const onedrive = new FakeOneDrive();
+            const { phone } = await phoneAndLaptop(onedrive);
+            const next = rotation(1);
+            await transport(onedrive).rotateCircle(next, (await phone.deviceId())!);
+
+            onedrive.write(historyFile(next), new TextEncoder().encode(JSON.stringify({ generation: 5, sealedHistory: next.sealedHistory })));
+
+            expect(await transport(onedrive).getHistory((await phone.deviceId())!)).toEqual({ generation: 1, sealedHistory: undefined });
+        });
+
+        it('rotates through a client: the others join again by the ceremony, and the newest words recover everything', async () => {
+            const onedrive = new FakeOneDrive();
+            const { phone, laptop } = await phoneAndLaptop(onedrive);
+            const before = await sealRecord(await phone.aek(), COLLECTION, RECORD, { title: 'written before' });
+            const pending = await phone.startRotation(PASSPHRASE);
+
+            await pending.confirm();
+            const after = await sealRecord(await phone.aek(), COLLECTION, RECORD, { title: 'written after' });
+
+            expect(await laptop.isRegistered()).toBe(false);
+            const session = await laptop.startJoin({ name: 'laptop' });
+            const join = await onlyPendingJoin(phone);
+            expect(join.verificationCode).toBe(session.verificationCode);
+            await phone.approveJoin(join, PASSPHRASE, true);
+            await session.check();
+            await session.finish(PASSPHRASE);
+            const recovered = device(onedrive);
+            await recovered.recover(pending.mnemonic, 'a new passphrase');
+
+            for (const client of [laptop, recovered])
+            {
+                expect(await client.generation()).toBe(1);
+                const keys = [await client.aek(), ...await client.pastAeks()];
+                expect(await openRecord(keys, COLLECTION, RECORD, before.sealed)).toEqual({ title: 'written before' });
+                expect(await openRecord(keys, COLLECTION, RECORD, after.sealed)).toEqual({ title: 'written after' });
+            }
+        });
+
+        it('refuses the old words after a rotation, and a history that doesn\'t open under the new key', async () => {
+            const onedrive = new FakeOneDrive();
+            const phone = device(onedrive);
+            const { mnemonic } = await phone.setup(PASSPHRASE, { name: 'phone' });
+            const pending = await phone.startRotation(PASSPHRASE);
+            await pending.confirm();
+
+            await expect(device(onedrive).recover(mnemonic, 'a new passphrase')).rejects.toBeInstanceOf(CommitmentMismatchError);
+
+            const path = onedrive.files(`${FOLDER}/circle/history`)[0]!;
+            const file = JSON.parse(text(onedrive.read(path))) as { generation: number; sealedHistory: { ciphertext: string; iv: string } };
+            onedrive.write(path, new TextEncoder().encode(JSON.stringify({ ...file, sealedHistory: { ...file.sealedHistory, iv: toBase64(new Uint8Array(12)) } })));
+            await expect(device(onedrive).recover(pending.mnemonic, 'a new passphrase')).rejects.toBeInstanceOf(KeyHistoryError);
+        });
     });
 });

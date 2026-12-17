@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 
 import type { JoinRequest } from '../../core/index.js';
-import { isRecord, jsonBytes, parseJsonBytes } from '../../sync/cloud-files.js';
+import { historyFileStem, isRecord, jsonBytes, parseJsonBytes } from '../../sync/cloud-files.js';
 import type {
+    CircleHistory,
     CircleTransport,
     JoinStatus,
     NewCircle,
+    NewRotation,
     PendingJoinRequest,
     StoredDevice,
 } from '../../sync/circle-transport.js';
-import type { EncodedSealed, EncodedSealedMeta, EncodedWrappedAek } from '../../sync/encoding.js';
+import type { EncodedSealed, EncodedSealedHistory, EncodedSealedMeta, EncodedWrappedAek } from '../../sync/encoding.js';
 import { SyncProtocolError, SyncTransportError } from '../../sync/errors.js';
 import { checkedFolder, isConflict, OneDriveClient, type OneDriveFile } from './onedrive-client.js';
 import type { OneDriveTransportOptions } from './onedrive-sync-transport.js';
@@ -25,12 +27,29 @@ const CHALLENGE_ID = /^[0-9a-f]{32}$/;
 const REQUEST_FILE = /^([0-9a-f]{32})\.json$/;
 const ANSWER_FILE = /^([0-9a-f]{32})\.answer\.json$/;
 
+/** A commitment file's name: `commitment.json` for generation 0, and `commitment.<generation>.json` after a rotation. */
+const COMMITMENT_FILE = /^commitment(?:\.([1-9][0-9]*))?\.json$/;
+
 /** A device's file: its wrapped AEK, its name and platform sealed under the AEK, and when it joined. */
 interface DeviceFile
 {
     wrappedAek: EncodedWrappedAek;
     sealedMeta?: EncodedSealedMeta | undefined;
     registeredAt?: string | undefined;
+}
+
+/** A commitment file: the circle's AEK commitment, and its generation, which the file's name gives too. */
+interface CommitmentFile
+{
+    aekCommitment: string;
+    generation: number;
+}
+
+/** A history file: the sealed earlier AEKs, and the generation of the circle they were written for. */
+interface HistoryFile
+{
+    generation: number;
+    sealedHistory: EncodedSealedHistory;
 }
 
 /** A join request's answer: the approval, with the AEK sealed for the joining device, or a denial. */
@@ -50,9 +69,15 @@ interface JoinRead
  * A `CircleTransport` on the user's own OneDrive, with no server: the circle is files in `circle/` in the app's folder,
  * which the devices read and write with the user's own access token.
  *
- * - `circle/commitment.json`: the AEK commitment, written once, as a new file that OneDrive refuses to write over.
+ * - `circle/commitment.json`: the AEK commitment, written once, as a new file that OneDrive refuses to write over. A
+ *   rotation adds `circle/commitment.<generation>.json` the same way, and the circle's commitment is the file with the
+ *   highest generation. The earlier ones stay: a rotation that is late can't make its file again.
+ * - `circle/history/<commitment>.json`: the AEKs the circle held before the AEK with that commitment, sealed under it,
+ *   with the generation it was written for. Each rotation attempt has a file of its own, named from its commitment, so
+ *   an attempt that doesn't take can't write over the history of the one that did. A device that joins or recovers
+ *   reads the one the circle's commitment names, and a rotation that took deletes the others.
  * - `circle/devices/<deviceId>.json`: a device's wrapped AEK, its name and platform sealed under the AEK, and when it
- *   joined. Revoking deletes it.
+ *   joined. Revoking deletes it, and so does a rotation, for every device but the one that rotates.
  * - `circle/joins/<challengeId>.json`: a join request, written once. Its time is OneDrive's clock, the
  *   `serverReceivedAt` the ceremony takes, and it expires 5 minutes after it.
  * - `circle/joins/<challengeId>.answer.json`: the answer, written once, as a new file OneDrive refuses to write over,
@@ -60,8 +85,8 @@ interface JoinRead
  *   joining device deletes both files once it has saved its key; a device listing joins deletes the ones left over.
  *
  * Nothing here is written over a file another device may have written meanwhile: OneDrive's check on a file's version
- * isn't all-or-nothing, and a refusal to create a file that is there is. A device file is the one case that is replaced,
- * and only by the device it belongs to.
+ * isn't all-or-nothing, and a refusal to create a file that is there is. A device file is replaced, and only by the device
+ * it belongs to, and so is a history file, which only the rotation that names it writes.
  *
  * A device or join file that doesn't parse, such as one edited by hand, is left out of the listings, as the sync
  * transport passes over a record file that isn't a record's.
@@ -73,7 +98,9 @@ interface JoinRead
  *
  * Every method throws `SyncTransportError` for an answer that isn't a success, and for a request the circle's rules
  * refuse, with the contract's status and code: `409 circle_exists`, `404 no_circle`, `404 unknown_join`,
- * `409 join_not_pending`, `410 join_expired`, `409 join_not_authorized`, `403 join_mismatch` and `409 last_device`.
+ * `409 join_not_pending`, `410 join_expired`, `409 join_not_authorized`, `403 join_mismatch`, `409 last_device`,
+ * `403 unknown_device` for a device whose file isn't there when it rotates or reads the history, and
+ * `409 stale_rotation`.
  * Revoking a device that is gone already succeeds, so a retry is safe. A `401` means the user has to sign in again. A
  * call OneDrive doesn't answer in time throws a `DOMException` named `TimeoutError`: a minute, plus a second for each
  * 10 kB it moves.
@@ -96,7 +123,7 @@ export class OneDriveCircleTransport implements CircleTransport
         await this._client.put(devicePath, jsonBytes(deviceFile(circle.wrappedAek, circle.sealedMeta, undefined)), false);
         try
         {
-            await this._client.put(this._commitmentPath(), jsonBytes({ aekCommitment: circle.aekCommitment }), true);
+            await this._client.put(this._commitmentPath(0), jsonBytes(commitmentFile(circle.aekCommitment, 0)), true);
         }
         catch (error)
         {
@@ -108,12 +135,7 @@ export class OneDriveCircleTransport implements CircleTransport
 
     public async getCommitment(): Promise<string | undefined>
     {
-        const bytes = await this._client.download(this._commitmentPath());
-        if (bytes === undefined) return undefined;
-        const file = parseJsonBytes(bytes);
-        const commitment = isRecord(file) ? file['aekCommitment'] : undefined;
-        if (typeof commitment !== 'string') throw new SyncProtocolError('The circle\'s commitment file holds no commitment.');
-        return commitment;
+        return (await this._readCommitment())?.aekCommitment;
     }
 
     public async getWrappedAek(deviceId: string): Promise<EncodedWrappedAek | undefined>
@@ -238,6 +260,80 @@ export class OneDriveCircleTransport implements CircleTransport
     }
 
     /**
+     * Replaces the circle's AEK. The files go in an order that a rotation cut short leaves safe to run again: the
+     * history, then the commitment, which is the step that counts, then the caller's own device file, then the other
+     * devices' files and the waiting joins, which go last, so no device is revoked by a rotation that didn't take. The
+     * history has a file of its own for each attempt, so one that stops there writes over nothing. The commitment is a
+     * new file for the generation, which OneDrive refuses when another rotation made it first: that one is a
+     * `409 stale_rotation`. A rotation sent again after it took, with the same commitment and generation, goes on from
+     * the commitment.
+     */
+    public async rotateCircle(rotation: NewRotation, callerId: string): Promise<void>
+    {
+        const devicePath = this._devicePath(callerId);
+        const own = await this._readDevice(devicePath, callerId);
+        if (own === undefined) throw unknownDevice();
+
+        const commitment = await this._readCommitment();
+        if (commitment === undefined) throw new SyncTransportError(404, { code: 'no_circle', message: 'The account has no circle.' });
+
+        const done = commitment.generation === rotation.generation && commitment.aekCommitment === rotation.aekCommitment;
+        if (!done && commitment.generation + 1 !== rotation.generation) throw staleRotation();
+
+        const history: HistoryFile = { generation: rotation.generation, sealedHistory: rotation.sealedHistory };
+        const historyPath = this._historyPath(rotation.aekCommitment);
+        await this._client.put(historyPath, jsonBytes(history), false);
+        if (!done)
+        {
+            try
+            {
+                await this._client.put(this._commitmentPath(rotation.generation), jsonBytes(commitmentFile(rotation.aekCommitment, rotation.generation)), true);
+            }
+            catch (error)
+            {
+                if (isConflict(error)) throw staleRotation();
+                throw error;
+            }
+        }
+        await this._client.put(devicePath, jsonBytes(deviceFile(rotation.wrappedAek, rotation.sealedMeta ?? own.sealedMeta, own.registeredAt)), false);
+
+        for (const device of await this._client.list(`${this._folder}/devices`))
+        {
+            const deviceId = idOf(device.name, UUID);
+            if (deviceId !== undefined && deviceId !== callerId) await this._client.delete(this._devicePath(deviceId));
+        }
+        const joins = new Set<string>();
+        for (const join of await this._client.list(`${this._folder}/joins`))
+        {
+            const challengeId = REQUEST_FILE.exec(join.name)?.[1] ?? ANSWER_FILE.exec(join.name)?.[1];
+            if (challengeId !== undefined) joins.add(challengeId);
+        }
+        for (const challengeId of joins) await this._deleteJoin(challengeId);
+        for (const earlier of await this._client.list(`${this._folder}/history`))
+        {
+            if (`${this._folder}/history/${earlier.name}` !== historyPath) await this._client.delete(`${this._folder}/history/${earlier.name}`);
+        }
+    }
+
+    /**
+     * The circle's generation, from its commitment file, and the history written for its commitment. Undefined when
+     * there is none, as for a circle that was never rotated.
+     */
+    public async getHistory(callerId: string): Promise<CircleHistory>
+    {
+        if (await this._readDevice(this._devicePath(callerId), callerId) === undefined) throw unknownDevice();
+        const commitment = await this._readCommitment();
+        if (commitment === undefined) throw new SyncTransportError(404, { code: 'no_circle', message: 'The account has no circle.' });
+        const { generation } = commitment;
+
+        const bytes = await this._client.download(this._historyPath(commitment.aekCommitment));
+        if (bytes === undefined) return { generation, sealedHistory: undefined };
+        const history = historyOf(parseJsonBytes(bytes));
+        if (history === undefined) throw new SyncProtocolError('The circle\'s history file holds no history.');
+        return { generation, sealedHistory: history.generation === generation ? history.sealedHistory : undefined };
+    }
+
+    /**
      * Answers a pending request by creating its answer file, which OneDrive refuses when it is there: a request another
      * device answered meanwhile isn't answered twice.
      */
@@ -257,6 +353,32 @@ export class OneDriveCircleTransport implements CircleTransport
             if (isConflict(error)) throw notPending();
             throw error;
         }
+    }
+
+    /** The circle's commitment: the file of the highest generation, or undefined when the circle has none. */
+    private async _readCommitment(): Promise<CommitmentFile | undefined>
+    {
+        let newest: { generation: number; path: string } | undefined;
+        for (const file of await this._client.list(this._folder))
+        {
+            const match = COMMITMENT_FILE.exec(file.name);
+            if (match === null) continue;
+            const generation = match[1] === undefined ? 0 : Number(match[1]);
+            if (Number.isSafeInteger(generation) && (newest === undefined || generation > newest.generation))
+            {
+                newest = { generation, path: this._commitmentPath(generation) };
+            }
+        }
+        if (newest === undefined) return undefined;
+
+        const bytes = await this._client.download(newest.path);
+        if (bytes === undefined) return undefined;
+        const commitment = commitmentOf(parseJsonBytes(bytes));
+        if (commitment?.generation !== newest.generation)
+        {
+            throw new SyncProtocolError('The circle\'s commitment file holds no commitment for its generation.');
+        }
+        return commitment;
     }
 
     /** A join request and its answer, or undefined when the request's file is gone. */
@@ -303,9 +425,16 @@ export class OneDriveCircleTransport implements CircleTransport
         await this._client.delete(this._answerPath(challengeId));
     }
 
-    private _commitmentPath(): string
+    private _commitmentPath(generation: number): string
     {
-        return `${this._folder}/commitment.json`;
+        return `${this._folder}/${generation === 0 ? 'commitment.json' : `commitment.${generation}.json`}`;
+    }
+
+    private _historyPath(aekCommitment: string): string
+    {
+        const stem = historyFileStem(aekCommitment);
+        if (stem === undefined) throw new SyncProtocolError('The circle\'s commitment isn\'t the base64 of 32 bytes.');
+        return `${this._folder}/history/${stem}.json`;
     }
 
     private _devicePath(deviceId: string): string
@@ -335,6 +464,16 @@ function checkedChallengeId(challengeId: string): string
 function newChallengeId(): string
 {
     return [...crypto.getRandomValues(new Uint8Array(16))].map(byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function unknownDevice(): SyncTransportError
+{
+    return new SyncTransportError(403, { code: 'unknown_device', message: 'The circle has no such device.' });
+}
+
+function staleRotation(): SyncTransportError
+{
+    return new SyncTransportError(409, { code: 'stale_rotation', message: 'The circle was rotated since this device read it.' });
 }
 
 function joinExpired(): SyncTransportError
@@ -377,6 +516,28 @@ function idOf(name: string, pattern: RegExp): string | undefined
 {
     const id = name.endsWith('.json') ? name.slice(0, -'.json'.length) : '';
     return pattern.test(id) ? id : undefined;
+}
+
+function commitmentFile(aekCommitment: string, generation: number): CommitmentFile
+{
+    return { aekCommitment, generation };
+}
+
+function commitmentOf(value: unknown): CommitmentFile | undefined
+{
+    if (!isRecord(value)) return undefined;
+    const { aekCommitment, generation } = value;
+    if (typeof aekCommitment !== 'string' || typeof generation !== 'number' || !Number.isInteger(generation) || generation < 0) return undefined;
+    return { aekCommitment, generation };
+}
+
+function historyOf(value: unknown): HistoryFile | undefined
+{
+    if (!isRecord(value) || !isRecord(value['sealedHistory'])) return undefined;
+    const { generation } = value;
+    const { ciphertext, iv } = value['sealedHistory'];
+    if (typeof generation !== 'number' || !Number.isInteger(generation) || typeof ciphertext !== 'string' || typeof iv !== 'string') return undefined;
+    return { generation, sealedHistory: { ciphertext, iv } };
 }
 
 function deviceFile(wrappedAek: EncodedWrappedAek, sealedMeta: EncodedSealedMeta | undefined, registeredAt: string | undefined): DeviceFile
