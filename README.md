@@ -7,7 +7,8 @@ and has the circle's screens as Lit components. The server stores and orders cip
 
 The server is [Conseal for ASP.NET Core](https://github.com/consealdev/conseal-dotnet), or any backend built to the same
 [contract](https://github.com/consealdev/conseal/tree/main/spec). With no server, the records and the circle are files
-in the app's folder on the user's own Dropbox, which holds what a server would: ciphertext and wrapped keys.
+in the app's folder on the user's own Dropbox or personal OneDrive, which holds what a server would: ciphertext and
+wrapped keys.
 
 ## Installation
 
@@ -15,13 +16,14 @@ in the app's folder on the user's own Dropbox, which holds what a server would: 
 npm install @consealdev/conseal
 ```
 
-The package has four entry points:
+The package has five entry points:
 
 | Import | Holds |
 |---|---|
 | `@consealdev/conseal` | The crypto core: sealing, passphrase key wrapping, ECDH and ECDSA, the recovery phrase, and the circle and channels that share keys |
 | `@consealdev/conseal/sync` | `CircleClient`, which joins a device to the user's circle, and `SyncEngine`, which syncs their records between devices, with the transports and stores they use |
 | `@consealdev/conseal/cloud/dropbox` | The sync and circle transports on the user's own Dropbox, with no server, and the Dropbox sign-in |
+| `@consealdev/conseal/cloud/onedrive` | The sync and circle transports on the user's own personal OneDrive, with no server, and the Microsoft sign-in |
 | `@consealdev/conseal/ui` | The circle's screens, as Lit components. Needs `lit` |
 
 It is ESM only. It runs in browsers and in Node.js 20 or newer, anything with `crypto.subtle`. Key storage needs IndexedDB.
@@ -102,6 +104,36 @@ const sync = new SyncEngine<Notes>({
     keyring: circle,
 });
 ```
+
+## Syncing through the user's OneDrive
+
+The browser signs in to the user's personal Microsoft account, with no app secret, and keeps the tokens on the device.
+The app asks for access to its own folder only. The transports read and write the sealed records and the circle's files
+there:
+
+```ts
+import {
+    OneDriveCircleTransport, OneDriveSyncTransport, onedriveTokenSource, finishOneDriveSignIn, startOneDriveSignIn,
+} from '@consealdev/conseal/cloud/onedrive';
+
+const app = { clientId: 'your-application-id', redirectUri: 'https://app.example/onedrive' };
+
+location.assign(await startOneDriveSignIn(app));                    // "Connect OneDrive"
+await saveTokens(await finishOneDriveSignIn(app, location.href));  // on the page Microsoft sends the user back to
+
+const accessToken = onedriveTokenSource({ clientId: app.clientId, load: loadTokens, save: saveTokens });
+const circle = new CircleClient({ transport: new OneDriveCircleTransport({ accessToken, folder: '' }) });
+const sync = new SyncEngine<Notes>({
+    collections,
+    transport: new OneDriveSyncTransport({ accessToken, folder: '', collections }),
+    store,
+    keyring: circle,
+});
+```
+
+Microsoft ends a browser app's sign-in 24 hours after it starts. `onedriveTokenSource` then throws a `401`, and the app
+signs in again with `startOneDriveSignIn(app, { loginHint: tokens.loginHint })`, which asks the user to confirm, not
+to pick an account.
 
 ## The circle's screens
 
