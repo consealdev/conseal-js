@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 
 import { toBase64Url } from '../../core/index.js';
+import { isRecord } from '../../sync/cloud-files.js';
 import { SyncProtocolError, SyncTransportError } from '../../sync/errors.js';
 import type { FetchFunction } from '../../sync/fetch-client.js';
-import { isRecord, type DropboxTokenSource } from './dropbox-client.js';
+import type { DropboxTokenSource } from './dropbox-client.js';
 import { fetchWithin, type DropboxAnswer } from './time-limit.js';
 
 const AUTHORIZE_URL = 'https://www.dropbox.com/oauth2/authorize';

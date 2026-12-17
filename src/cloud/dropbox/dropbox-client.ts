@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 
+import { delay, isRecord } from '../../sync/cloud-files.js';
 import { toArrayBuffer } from '../../sync/encoding.js';
 import { SyncProtocolError, SyncTransportError } from '../../sync/errors.js';
 import type { FetchFunction } from '../../sync/fetch-client.js';
@@ -250,32 +251,6 @@ export function isReset(error: unknown): boolean
     return hasSummary(error, 'reset/');
 }
 
-/** A value as the UTF-8 bytes of its JSON, as a file holds it. */
-export function jsonBytes(value: unknown): Uint8Array
-{
-    return new TextEncoder().encode(JSON.stringify(value));
-}
-
-/** A file's bytes as JSON, or undefined when they aren't JSON. */
-export function parseJsonBytes(bytes: Uint8Array): unknown
-{
-    try
-    {
-        return JSON.parse(new TextDecoder().decode(bytes));
-    }
-    catch (error)
-    {
-        if (error instanceof SyntaxError) return undefined;
-        throw error;
-    }
-}
-
-/** Whether a value is a JSON object, not an array or null. */
-export function isRecord(value: unknown): value is Record<string, unknown>
-{
-    return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 /**
  * The folder an app gives, checked: `''` for the root of the app's space, or a path such as `/conseal`, with no slash
  * at its end.
@@ -286,27 +261,6 @@ export function checkedFolder(folder: string): string
 {
     if (folder === '' || /^(\/[^/]+)+$/.test(folder)) return folder;
     throw new TypeError(`The Dropbox folder "${folder}" isn't '' or a path such as /conseal.`);
-}
-
-/** Waits `ms`, or until `signal` aborts, which throws its reason. */
-export function delay(ms: number, signal?: AbortSignal): Promise<void>
-{
-    return new Promise((resolve, reject) => {
-        if (signal?.aborted)
-        {
-            reject(signal.reason);
-            return;
-        }
-        const onAbort = (): void => {
-            clearTimeout(timer);
-            reject(signal?.reason);
-        };
-        const timer = setTimeout(() => {
-            signal?.removeEventListener('abort', onAbort);
-            resolve();
-        }, ms);
-        signal?.addEventListener('abort', onAbort, { once: true });
-    });
 }
 
 function hasSummary(error: unknown, prefix: string): boolean
