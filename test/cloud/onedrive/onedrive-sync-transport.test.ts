@@ -528,6 +528,24 @@ describe('OneDriveSyncTransport', () => {
         expect(u.onedrive.files(`${ROOT}/sync/${NOTES}/${id}`)).toEqual([recordPath(NOTES, id, 2)]);
     });
 
+    it('throws when a blob of a conflicted delete can\'t be deleted, and deletes it with the next push of the delete', async () => {
+        const u = await user();
+        const link = transport(u);
+        const id = newRecordId();
+        const blob = newRecordId();
+        u.onedrive.write(recordPath(NOTES, id, 2), bytesOf(JSON.stringify({ deletedAt: '2026-12-17T00:00:00.000Z' })));
+        u.onedrive.write(`${ROOT}/sync/${NOTES}/${id}/${blob}`, bytesOf('sealed'));
+        u.onedrive.failNext('DELETE item', { status: 500, body: { error: { code: 'generalException', message: 'x' } } });
+
+        await expect(link.push(NOTES, [{ id, baseVersion: '1', deleted: true }])).rejects.toBeInstanceOf(SyncTransportError);
+        expect(u.onedrive.files(`${ROOT}/sync/${NOTES}/${id}`)).toContain(`${ROOT}/sync/${NOTES}/${id}/${blob}`);
+
+        const [result] = await link.push(NOTES, [{ id, baseVersion: '1', deleted: true }]);
+
+        expect(result).toMatchObject({ id, status: 409, current: { version: '2' } });
+        expect(u.onedrive.files(`${ROOT}/sync/${NOTES}/${id}`)).toEqual([recordPath(NOTES, id, 2)]);
+    });
+
     it('leaves the blobs of a record that is alive when a delete of it conflicts', async () => {
         const u = await user();
         const link = transport(u);
