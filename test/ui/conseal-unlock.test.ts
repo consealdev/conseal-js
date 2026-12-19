@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { fixture, html, oneEvent, waitUntil } from '../support/dom.js';
 import { CircleClient } from '../../src/sync/circle-client.js';
 import { MemoryCircleStore } from '../../src/sync/circle-store.js';
+import { DeviceNotRegisteredError } from '../../src/sync/errors.js';
 import { FakeCircleServer } from '../support/fake-circle-server.js';
 import { press, textOf, type } from '../support/shadow.js';
 import type { ConsealUnlock, UnlockDoneDetail } from '../../src/ui/conseal-unlock.js';
@@ -159,6 +160,22 @@ describe('<conseal-unlock>', () => {
         await recover(element, mnemonic);
         await done;
         expect(await circle.status()).to.equal('unlocked');
+    });
+
+    it('turns to the recovery form, with no join, when the device is found to be out of the circle on unlock', async () => {
+        const circle = device(new FakeCircleServer());
+        await circle.setup(PASSPHRASE);
+        await circle.lock();
+        circle.unlock = () => Promise.reject(new DeviceNotRegisteredError('This device isn\'t in the circle.'));
+        const element = await fixture<ConsealUnlock>(html`<conseal-unlock app-name="Pinner" no-join .circle=${circle}></conseal-unlock>`);
+        await waitUntil(() => element.shadowRoot!.querySelector('#passphrase') !== null, 'No passphrase screen.');
+
+        await type(element, '#passphrase', PASSPHRASE);
+        await press(element, 'Unlock');
+        await waitUntil(() => textOf(element).includes('Recover your account'), 'The recovery form didn\'t open.');
+
+        expect(textOf(element)).not.to.include('Add this device from another one');
+        expect(textOf(element)).not.to.include('Back');
     });
 
     it('offers the passphrase of a device in the circle when the circle can\'t be read, as with a folder that is gone', async () => {

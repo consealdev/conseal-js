@@ -151,7 +151,8 @@ to pick an account.
 ## Keeping data in a folder
 
 In Chrome and Edge on a desktop computer, the user can choose a folder that holds the sealed records and the circle's
-files, with no account at a provider. The files and their layout are those of the Dropbox transports:
+files, with no account at a provider. Every storage keeps the same files in the same folders, so data copied into the
+folder from a Dropbox or a OneDrive opens as it is, with the same recovery phrase.
 
 ```ts
 import { FolderCircleTransport, FolderSyncTransport } from '@consealdev/conseal/cloud/folder';

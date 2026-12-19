@@ -4,16 +4,21 @@ import { DropboxCircleTransport } from '../../../src/cloud/dropbox/dropbox-circl
 import { DropboxSyncTransport } from '../../../src/cloud/dropbox/dropbox-sync-transport.js';
 import { FolderCircleTransport } from '../../../src/cloud/folder/folder-circle-transport.js';
 import { FolderSyncTransport } from '../../../src/cloud/folder/folder-sync-transport.js';
+import { OneDriveCircleTransport } from '../../../src/cloud/onedrive/onedrive-circle-transport.js';
+import { OneDriveSyncTransport } from '../../../src/cloud/onedrive/onedrive-sync-transport.js';
 import type { BlobRef } from '../../../src/sync/blob-envelope.js';
+import type { CircleTransport, NewCircle, NewRotation } from '../../../src/sync/circle-transport.js';
 import { CircleClient } from '../../../src/sync/circle-client.js';
 import { MemoryCircleStore } from '../../../src/sync/circle-store.js';
 import { defineCollections, newRecordId } from '../../../src/sync/collections.js';
 import { SyncTransportError } from '../../../src/sync/errors.js';
+import type { FileSyncTransport } from '../../../src/sync/file-sync-transport.js';
 import { KEYRING_COLLECTION } from '../../../src/sync/identity.js';
 import type { MergePolicyFactory } from '../../../src/sync/merge-policy.js';
 import { MemoryRecordStore } from '../../../src/sync/record-store.js';
 import { SyncEngine, type Keyring, type SyncEvent } from '../../../src/sync/sync-engine.js';
 import { FakeDropbox } from '../../support/fake-dropbox.js';
+import { FakeOneDrive } from '../../support/fake-onedrive.js';
 
 interface Note
 {
@@ -127,6 +132,25 @@ function client(directory: FileSystemDirectoryHandle): CircleClient
     return new CircleClient({ transport: new FolderCircleTransport({ directory }), store: new MemoryCircleStore() });
 }
 
+function recordPath(id: string, version: number): string
+{
+    return `sync/${NOTES}/${id}/${id}.${version}.json`;
+}
+
+/** A rotation a transport can take, with a commitment of its own: a storage can't open what it carries. */
+function rotation(generation: number): NewRotation
+{
+    const random = (length: number) => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(length))));
+    return {
+        generation,
+        aekCommitment: random(32),
+        wrappedAek: { wrappedKey: 'd3JhcHBlZA==', salt: 'c2FsdA==' },
+        rotationProof: random(32),
+        rotationVerifier: random(32),
+        sealedHistory: { ciphertext: random(40), iv: random(12) },
+    };
+}
+
 async function thrownBy(call: Promise<unknown>): Promise<unknown>
 {
     return call.then(() => undefined, (error: unknown) => error);
@@ -161,10 +185,10 @@ describe('FolderSyncTransport', () => {
 
         expect(await two.get('notes', id)).toEqual({ title: 'groceries', attachment });
         expect(await two.openBlob('notes', id, attachment)).toEqual(bytes);
-        const file = await readText(directory, `sync/${NOTES}/${id}.json`);
+        const file = await readText(directory, recordPath(id, 1));
         expect(Object.keys(JSON.parse(file) as object).sort()).toEqual(['ciphertext', 'iv', 'wrappedDek']);
         expect(file).not.toContain('groceries');
-        expect(await namesIn(directory, `sync/${NOTES}/${id}`)).toEqual([attachment.id]);
+        expect(await namesIn(directory, `sync/${NOTES}/${id}`)).toEqual([`${id}.1.json`, attachment.id].sort());
     });
 
     it('pulls only what changed since its cursor, in pages', async () => {
@@ -210,6 +234,35 @@ describe('FolderSyncTransport', () => {
         expect(await one.get('lists', id)).toEqual({ items: ['bread', 'eggs', 'milk'] });
     });
 
+    it('writes each version as a new file, and deletes the one it replaced', async () => {
+        const { directory, one } = await twoDevices();
+        const id = newRecordId();
+        for (const title of ['first', 'second', 'third'])
+        {
+            await one.save('notes', id, { title });
+            await one.sync();
+        }
+
+        expect(await namesIn(directory, `sync/${NOTES}/${id}`)).toEqual([`${id}.3.json`]);
+        // A device that built on the first version writes to a number that is free again, and finds the newer one.
+        const [late] = await link(directory).push(NOTES, [{ id, baseVersion: '1', deleted: true }]);
+        expect(late).toMatchObject({ id, status: 409, current: { version: '3' } });
+        expect(await namesIn(directory, `sync/${NOTES}/${id}`)).toEqual([`${id}.3.json`]);
+    });
+
+    it('lists the records it has a file for, the deleted ones too', async () => {
+        const { directory, one } = await twoDevices();
+        const [kept, deleted] = [newRecordId(), newRecordId()];
+        expect(await link(directory).recordIds(NOTES)).toEqual([]);
+        await one.save('notes', kept, { title: 'kept' });
+        await one.save('notes', deleted, { title: 'deleted' });
+        await one.sync();
+        await one.remove('notes', deleted);
+        await one.sync();
+
+        expect((await link(directory).recordIds(NOTES)).sort()).toEqual([kept, deleted].sort());
+    });
+
     it('lets one of two writes that create a record at once take', async () => {
         const directory = await newFolder();
         const id = newRecordId();
@@ -233,8 +286,8 @@ describe('FolderSyncTransport', () => {
         await one.sync();
 
         expect(await one.get('notes', id)).toBeUndefined();
-        expect(await namesIn(directory, `sync/${NOTES}`)).toEqual([`${id}.json`]);
-        expect(Object.keys(JSON.parse(await readText(directory, `sync/${NOTES}/${id}.json`)) as object)).toEqual(['deletedAt']);
+        expect(await namesIn(directory, `sync/${NOTES}/${id}`)).toEqual([`${id}.2.json`]);
+        expect(Object.keys(JSON.parse(await readText(directory, recordPath(id, 2))) as object)).toEqual(['deletedAt']);
     });
 
     it('deletes one blob and leaves the record\'s others, and takes a delete of a blob already gone', async () => {
@@ -258,7 +311,7 @@ describe('FolderSyncTransport', () => {
         await one.sync();
         await two.sync();
 
-        await deleteFile(directory, `sync/${NOTES}/${id}.json`);
+        await deleteFile(directory, recordPath(id, 1));
         await two.sync();
         expect(await two.get('notes', id)).toEqual({ title: 'groceries' });
 
@@ -274,8 +327,9 @@ describe('FolderSyncTransport', () => {
         const [broken, whole] = [newRecordId(), newRecordId()];
         await one.save('notes', whole, { title: 'whole' });
         await one.sync();
-        await writeFile(directory, `sync/${NOTES}/${broken}.json`, new TextEncoder().encode('not JSON'));
+        await writeFile(directory, recordPath(broken, 1), new TextEncoder().encode('not JSON'));
         await writeFile(directory, `sync/${NOTES}/notes.txt`, new TextEncoder().encode('not a record'));
+        await writeFile(directory, `sync/${NOTES}/${whole}/notes.txt`, new TextEncoder().encode('not a record'));
         const events: SyncEvent<Collections>[] = [];
         two.subscribe(event => events.push(event));
 
@@ -288,7 +342,7 @@ describe('FolderSyncTransport', () => {
     it('reads an empty file, as a write cut short leaves, as no file, and writes over it', async () => {
         const { directory, one, two } = await twoDevices();
         const id = newRecordId();
-        await writeFile(directory, `sync/${NOTES}/${id}.json`, new Uint8Array());
+        await writeFile(directory, recordPath(id, 1), new Uint8Array());
 
         expect((await link(directory).pull(NOTES, undefined, 10)).items).toEqual([]);
         await one.save('notes', id, { title: 'whole' });
@@ -395,10 +449,10 @@ describe('FolderCircleTransport', () => {
         const rotation = await first.startRotation(PASSPHRASE);
         await rotation.confirm();
 
-        expect(await namesIn(directory, 'circle')).toEqual(['commitment.json', 'devices', 'history']);
+        expect(await namesIn(directory, 'circle')).toEqual(['commitment.1.json', 'commitment.json', 'devices', 'history']);
         expect(await namesIn(directory, 'circle/devices')).toEqual([`${deviceId}.json`]);
         expect(await namesIn(directory, 'circle/history')).toHaveLength(1);
-        expect(JSON.parse(await readText(directory, 'circle/commitment.json'))).toMatchObject({ generation: 1 });
+        expect(JSON.parse(await readText(directory, 'circle/commitment.1.json'))).toMatchObject({ generation: 1 });
         expect(await second.isRegistered()).toBe(false);
         await expect(client(directory).recover(mnemonic, PASSPHRASE)).rejects.toThrow();
         const recovered = client(directory);
@@ -423,6 +477,22 @@ describe('FolderCircleTransport', () => {
         expect((await transport.listDevices()).map(d => d.deviceId)).toEqual([other]);
     });
 
+    it('takes a rotation sent again, clears the join files a copy brought, and refuses a stale one', async () => {
+        const directory = await newFolder();
+        const { deviceId } = await client(directory).setup(PASSPHRASE);
+        const transport = new FolderCircleTransport({ directory });
+        const next = rotation(1);
+        await transport.rotateCircle(next, deviceId);
+        await writeFile(directory, `circle/joins/${'0'.repeat(32)}.json`, new TextEncoder().encode('{}'));
+        await writeFile(directory, `circle/joins/${'0'.repeat(32)}.answer.json`, new TextEncoder().encode('{}'));
+
+        await transport.rotateCircle(next, deviceId);
+
+        expect(await namesIn(directory, 'circle/joins')).toEqual([]);
+        expect(await statusOf(transport.rotateCircle(rotation(1), deviceId))).toEqual({ status: 409, code: 'stale_rotation' });
+        expect(await transport.getCommitment()).toBe(next.aekCommitment);
+    });
+
     it('refuses to revoke the last device', async () => {
         const directory = await newFolder();
         const first = client(directory);
@@ -432,15 +502,100 @@ describe('FolderCircleTransport', () => {
     });
 });
 
-describe('a copy of a Dropbox folder', () => {
+/** A storage as a test uses it: its transports on the folder `account`, and the files they wrote there. */
+interface Storage
+{
+    sync: FileSyncTransport;
+    circle: CircleTransport;
+    files(): Promise<Map<string, Uint8Array>>;
+}
+
+function dropboxStorage(): Storage
+{
+    const dropbox = new FakeDropbox();
+    const options = { accessToken: async () => 'token-1', folder: '/account', fetch: dropbox.fetch };
+    return {
+        sync: new DropboxSyncTransport({ ...options, collections }),
+        circle: new DropboxCircleTransport(options),
+        files: async () => new Map(dropbox.files('/account').map(path => [path.slice('/account/'.length), dropbox.read(path) as Uint8Array])),
+    };
+}
+
+function oneDriveStorage(): Storage
+{
+    const onedrive = new FakeOneDrive();
+    const options = { accessToken: async () => 'token-1', folder: '/account', fetch: onedrive.fetch };
+    return {
+        sync: new OneDriveSyncTransport({ ...options, collections }),
+        circle: new OneDriveCircleTransport(options),
+        files: async () => new Map(onedrive.files('account').map(path => [path.slice('account/'.length), onedrive.read(path) as Uint8Array])),
+    };
+}
+
+async function folderStorage(): Promise<Storage>
+{
+    const directory = await newFolder();
+    const files = new Map<string, Uint8Array>();
+    const walk = async (folder: FileSystemDirectoryHandle, prefix: string): Promise<void> => {
+        for await (const handle of folder.values())
+        {
+            if (handle.kind === 'directory') await walk(handle as FileSystemDirectoryHandle, `${prefix}${handle.name}/`);
+            else files.set(prefix + handle.name, new Uint8Array(await (await (handle as FileSystemFileHandle).getFile()).arrayBuffer()));
+        }
+    };
+    return {
+        sync: link(directory),
+        circle: new FolderCircleTransport({ directory }),
+        files: async () => {
+            files.clear();
+            await walk(directory, '');
+            return files;
+        },
+    };
+}
+
+describe('the files of the three storages', () => {
+    it('are the same after the same writes', async () => {
+        const [deviceId, edited, deleted, blobId] = [newRecordId(), newRecordId(), newRecordId(), newRecordId()];
+        const circle: NewCircle = {
+            deviceId,
+            aekCommitment: btoa('c'.repeat(32)),
+            wrappedAek: { wrappedKey: 'd3JhcHBlZA==', salt: 'c2FsdA==' },
+            rotationVerifier: btoa('v'.repeat(32)),
+        };
+        const next = rotation(1);
+        const sealed = (text: string) => ({ deleted: false as const, ciphertext: btoa(text), iv: 'YQ==', wrappedDek: 'YQ==' });
+
+        const written: Record<string, string>[] = [];
+        for (const storage of [dropboxStorage(), oneDriveStorage(), await folderStorage()])
+        {
+            await storage.circle.createCircle(circle);
+            await storage.circle.rotateCircle(next, deviceId);
+            await storage.sync.push(NOTES, [{ id: edited, baseVersion: null, ...sealed('one') }, { id: deleted, baseVersion: null, ...sealed('two') }]);
+            await storage.sync.putBlob(NOTES, edited, blobId, new Uint8Array([1, 2, 3]));
+            await storage.sync.putBlob(NOTES, deleted, blobId, new Uint8Array([4]));
+            await storage.sync.push(NOTES, [{ id: edited, baseVersion: '1', ...sealed('three') }, { id: deleted, baseVersion: '1', deleted: true }]);
+
+            expect((await storage.sync.recordIds(NOTES)).sort()).toEqual([edited, deleted].sort());
+            // The times each storage's writes were made at are all that may differ.
+            written.push(Object.fromEntries([...await storage.files()].sort(([a], [b]) => a.localeCompare(b))
+                .map(([path, bytes]) => [path, new TextDecoder().decode(bytes).replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, 'a time')])));
+        }
+
+        expect(Object.keys(written[0] as object)).toContain(`sync/${NOTES}/${edited}/${edited}.2.json`);
+        expect(written[1]).toEqual(written[0]);
+        expect(written[2]).toEqual(written[0]);
+    });
+});
+
+describe.each([['Dropbox', dropboxStorage], ['OneDrive', oneDriveStorage]] as const)('a copy of a %s folder', (_, storage) => {
     it('opens as it is: the words recover it, and its records and blobs read', async () => {
-        const dropbox = new FakeDropbox();
-        const options = { accessToken: async () => 'token-1', folder: '/account', fetch: dropbox.fetch };
-        const first = new CircleClient({ transport: new DropboxCircleTransport(options), store: new MemoryCircleStore() });
+        const source = storage();
+        const first = new CircleClient({ transport: source.circle, store: new MemoryCircleStore() });
         const { mnemonic } = await first.setup(PASSPHRASE);
         const written = new SyncEngine<Collections>({
             collections,
-            transport: new DropboxSyncTransport({ ...options, collections }),
+            transport: source.sync,
             store: new MemoryRecordStore(),
             keyring: first,
             mergePolicies: { 'test.unionItems': unionItems },
@@ -448,20 +603,17 @@ describe('a copy of a Dropbox folder', () => {
         const id = newRecordId();
         const bytes = new TextEncoder().encode('a scan');
         const attachment = await written.attachBlob('notes', id, bytes);
-        await written.save('notes', id, { title: 'kept in Dropbox', attachment });
+        await written.save('notes', id, { title: 'kept elsewhere', attachment });
         await written.sync();
 
         const directory = await newFolder();
-        for (const path of dropbox.files('/account'))
-        {
-            await writeFile(directory, path.slice('/account/'.length), dropbox.read(path) as Uint8Array);
-        }
+        for (const [path, content] of await source.files()) await writeFile(directory, path, content);
         const second = client(directory);
         await second.recover(mnemonic, PASSPHRASE);
         const read = engine(directory, second);
         await read.sync();
 
-        expect(await read.get('notes', id)).toEqual({ title: 'kept in Dropbox', attachment });
+        expect(await read.get('notes', id)).toEqual({ title: 'kept elsewhere', attachment });
         expect(await read.openBlob('notes', id, attachment)).toEqual(bytes);
     });
 });

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 
 import { fromBase64 } from '../core/index.js';
-import { isRecordId } from './collections.js';
 import { SyncConfigError } from './errors.js';
 import { ENGINE_COLLECTION_PREFIX } from './identity.js';
 import type { SyncRecord } from './sync-transport.js';
@@ -97,13 +96,6 @@ export function checkCollectionIds(ids: string[], paths: string): void
         if (other !== undefined) throw new SyncConfigError(`Collection ids ${other} and ${id} differ only in case, and ${paths} paths don't tell them apart.`);
         seen.set(id.toLowerCase(), id);
     }
-}
-
-/** The record id a file's name gives, or undefined for a file that isn't a record's. */
-export function recordIdOf(name: string): string | undefined
-{
-    const id = name.endsWith('.json') ? name.slice(0, -'.json'.length) : undefined;
-    return id !== undefined && isRecordId(id) ? id : undefined;
 }
 
 /**

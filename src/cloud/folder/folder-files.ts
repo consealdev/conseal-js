@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 
+import type { FileStore, StoredFile } from '../../sync/file-store.js';
+
 /** The Web Lock the transports hold, so a tab's read never falls inside another tab's write. */
 const LOCK_NAME = 'conseal-cloud-folder';
 
@@ -12,9 +14,10 @@ export type FolderSource = FileSystemDirectoryHandle | (() => Promise<FileSystem
 /**
  * The files of a directory the app was given, by paths such as `circle/commitment.json`. A file with no bytes reads as
  * no file: nothing the transports write is empty, so it is a write that was cut short. A directory that is gone itself
- * is an error, never one with no files.
+ * is an error, never one with no files. Its calls take no lock of their own: the transports hold one around them
+ * (`reading`, `writing`).
  */
-export class FolderFiles
+export class FolderFiles implements FileStore
 {
     private readonly _source: FolderSource;
 
@@ -52,8 +55,16 @@ export class FolderFiles
         }
     }
 
+    /** Writes a new file, making its folders, unless a file is at the path already. */
+    public async create(path: string, bytes: Uint8Array): Promise<boolean>
+    {
+        if (await this.stat(path) !== undefined) return false;
+        await this.put(path, bytes);
+        return true;
+    }
+
     /** Writes a file, making its folders. The file changes only once all its bytes are written. */
-    public async write(path: string, bytes: Uint8Array): Promise<void>
+    public async put(path: string, bytes: Uint8Array): Promise<void>
     {
         const { folders, name } = split(path);
         let directory = await this._root();
@@ -75,6 +86,23 @@ export class FolderFiles
         }
     }
 
+    /** A file, or undefined when there is no such file. */
+    public async stat(path: string): Promise<StoredFile | undefined>
+    {
+        const { folders, name } = split(path);
+        const directory = await this._find(folders);
+        if (directory === undefined) return undefined;
+        try
+        {
+            const file = await (await directory.getFileHandle(name)).getFile();
+            return file.size === 0 ? undefined : { name, modified: file.lastModified };
+        }
+        catch (error)
+        {
+            return this._missing(error);
+        }
+    }
+
     /** Deletes a file, or a folder with all in it. Nothing when it is gone already. */
     public async delete(path: string): Promise<void>
     {
@@ -92,18 +120,31 @@ export class FolderFiles
     }
 
     /** The files in a folder, none when there is no such folder. Folders in it are left out. */
-    public async list(path: string): Promise<File[]>
+    public async list(path: string): Promise<StoredFile[]>
     {
-        const directory = await this._find(path.split('/'));
-        if (directory === undefined) return [];
-        const files: File[] = [];
-        for await (const handle of directory.values())
+        const files: StoredFile[] = [];
+        for (const handle of await this._entries(path))
         {
             if (handle.kind !== 'file') continue;
             const file = await (handle as FileSystemFileHandle).getFile();
-            if (file.size > 0) files.push(file);
+            if (file.size > 0) files.push({ name: file.name, modified: file.lastModified });
         }
         return files;
+    }
+
+    /** The names of the folders in a folder, none when there is no such folder. */
+    public async folders(path: string): Promise<string[]>
+    {
+        return (await this._entries(path)).filter(handle => handle.kind === 'directory').map(handle => handle.name);
+    }
+
+    private async _entries(path: string): Promise<(FileSystemFileHandle | FileSystemDirectoryHandle)[]>
+    {
+        const directory = await this._find(path.split('/'));
+        if (directory === undefined) return [];
+        const entries: (FileSystemFileHandle | FileSystemDirectoryHandle)[] = [];
+        for await (const handle of directory.values()) entries.push(handle as FileSystemFileHandle | FileSystemDirectoryHandle);
+        return entries;
     }
 
     /** The folder at the end of `folders`, or undefined when one of them isn't there. */
