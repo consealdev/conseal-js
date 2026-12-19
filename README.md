@@ -167,8 +167,8 @@ const sync = new SyncEngine<Notes>({
 });
 ```
 
-A folder is for one browser on one computer. Don't use it from another browser, or share it through a service that
-copies files between computers: writes made at once may be lost. There is no join, so a browser that didn't set the
+A folder is for one browser on one computer. Don't use it from another browser or browser profile, or keep it in a
+folder that a sync client copies: writes made at once may be lost. There is no join, so a browser that didn't set the
 folder up recovers with the recovery phrase: `<conseal-unlock no-join>` opens on it. Keep the handle, in IndexedDB, to
 use the folder again: the browser may ask the user for access again, with `requestPermission` on a click.
 

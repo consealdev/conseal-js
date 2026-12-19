@@ -37,8 +37,8 @@ export interface FolderSyncTransportOptions extends FolderTransportOptions
  * folder from a Dropbox or a OneDrive opens as it is. A pull gives the records whose version files changed since its
  * cursor, which keeps each record's versions.
  *
- * It is for one browser on one computer: its tabs take turns through Web Locks. Another browser, or a service that
- * copies the folder between computers, takes no part in them, and may lose writes.
+ * It is for one browser on one computer: its tabs take turns through Web Locks. Another browser or browser profile, or
+ * a service that copies the folder, takes no part in them, and may lose writes.
  *
  * A call that can't reach the files throws the `DOMException` the browser threw: `NotAllowedError` when the page has to
  * be given access again, `NotFoundError` when the directory is gone, `QuotaExceededError` when the disk is full.

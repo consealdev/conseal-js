@@ -52,7 +52,8 @@ export interface FileSyncTransportOptions
  * tombstone as the next version, and deletes the record's blobs, `sync/<collectionId>/<recordId>/<blobId>`. A file
  * deleted outside the app is passed over: a device that holds its record writes it again, as `SyncEngine` does for the
  * keyring, `sync/_keyring/`. A file that isn't a record's, such as one edited by hand, comes back as a record that
- * doesn't open, which the engine reports and passes over.
+ * doesn't open, which the engine reports and passes over, on a device that reads it. A device that already holds that
+ * version doesn't read it again, and its next save deletes it.
  */
 export abstract class FileSyncTransport implements SyncTransport
 {
