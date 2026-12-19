@@ -6,7 +6,7 @@ import { isRecordId, type CollectionDefinition } from '../../sync/collections.js
 import { SyncTransportError } from '../../sync/errors.js';
 import { KEYRING_COLLECTION } from '../../sync/identity.js';
 import type { PushItem, PushResult, SyncConfig, SyncPage, SyncRecord, SyncTransport } from '../../sync/sync-transport.js';
-import { FolderFiles } from './folder-files.js';
+import { FolderFiles, type FolderSource } from './folder-files.js';
 
 /** The largest file the transport writes: the Dropbox transport's limit, so what a folder holds fits there too. */
 const MAX_FILE_BYTES = 150_000_000;
@@ -28,9 +28,9 @@ export interface FolderTransportOptions
 {
     /**
      * The directory that holds the app's data, such as one inside what `showDirectoryPicker` gave, with `readwrite`
-     * access. Give the sync and the circle transport the same one.
+     * access, or a function that returns it. Give the sync and the circle transport the same one.
      */
-    directory: FileSystemDirectoryHandle;
+    directory: FolderSource;
 }
 
 export interface FolderSyncTransportOptions extends FolderTransportOptions

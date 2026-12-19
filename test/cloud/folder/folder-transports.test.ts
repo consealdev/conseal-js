@@ -302,6 +302,23 @@ describe('FolderSyncTransport', () => {
         expect(await statusOf(link(directory).pull(NOTES, 'AAFz9-dropbox', 10))).toEqual({ status: 400, code: 'invalid_cursor' });
     });
 
+    it('takes a function that returns the directory, called for each of its calls', async () => {
+        const directory = await newFolder();
+        let calls = 0;
+        const source = async (): Promise<FileSystemDirectoryHandle> => {
+            calls++;
+            return directory;
+        };
+        const transport = new FolderSyncTransport({ directory: source, collections });
+        const [recordId, blobId] = [newRecordId(), newRecordId()];
+
+        await transport.putBlob(NOTES, recordId, blobId, new Uint8Array([1, 2, 3]));
+
+        expect(await transport.getBlob(NOTES, recordId, blobId)).toEqual(new Uint8Array([1, 2, 3]));
+        expect(calls).toBeGreaterThanOrEqual(2);
+        expect(await new FolderCircleTransport({ directory: source }).getCommitment()).toBeUndefined();
+    });
+
     it('gives the engine every collection, the keyring\'s too', async () => {
         const config = await link(await newFolder()).getConfig();
 

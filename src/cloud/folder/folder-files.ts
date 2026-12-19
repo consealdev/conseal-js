@@ -4,17 +4,23 @@
 const LOCK_NAME = 'conseal-cloud-folder';
 
 /**
+ * The directory the transports work in, or a function that returns it, for an app that reads its handle first, as from
+ * IndexedDB. The transports call the function for each of their calls.
+ */
+export type FolderSource = FileSystemDirectoryHandle | (() => Promise<FileSystemDirectoryHandle>);
+
+/**
  * The files of a directory the app was given, by paths such as `circle/commitment.json`. A file with no bytes reads as
  * no file: nothing the transports write is empty, so it is a write that was cut short. A directory that is gone itself
  * is an error, never one with no files.
  */
 export class FolderFiles
 {
-    private readonly _root: FileSystemDirectoryHandle;
+    private readonly _source: FolderSource;
 
-    constructor(root: FileSystemDirectoryHandle)
+    constructor(source: FolderSource)
     {
-        this._root = root;
+        this._source = source;
     }
 
     /** Runs `work` while no tab writes. Readers hold the lock together. */
@@ -50,7 +56,7 @@ export class FolderFiles
     public async write(path: string, bytes: Uint8Array): Promise<void>
     {
         const { folders, name } = split(path);
-        let directory = this._root;
+        let directory = await this._root();
         for (const folder of folders)
         {
             directory = await directory.getDirectoryHandle(folder, { create: true });
@@ -103,7 +109,7 @@ export class FolderFiles
     /** The folder at the end of `folders`, or undefined when one of them isn't there. */
     private async _find(folders: string[]): Promise<FileSystemDirectoryHandle | undefined>
     {
-        let directory = this._root;
+        let directory = await this._root();
         for (const folder of folders)
         {
             try
@@ -123,8 +129,13 @@ export class FolderFiles
     {
         if (!(error instanceof DOMException) || error.name !== 'NotFoundError') throw error;
         // Listing a directory that is gone throws `NotFoundError`.
-        await this._root.keys().next();
+        await (await this._root()).keys().next();
         return undefined;
+    }
+
+    private async _root(): Promise<FileSystemDirectoryHandle>
+    {
+        return typeof this._source === 'function' ? this._source() : this._source;
     }
 }
 
