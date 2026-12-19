@@ -24,6 +24,9 @@ type Mode = 'checking' | 'passphrase' | 'recovery' | 'choice';
  * An app that asks for the passphrase on a screen of its own, such as one that also offers a passkey, shows this element
  * with `recovery` for its "Forgot your passphrase?": it opens on the recovery form.
  *
+ * With a transport that has no join, such as a folder's, give it `no-join`: a device the circle doesn't know opens on the
+ * recovery form, with no offer to join and no way back, and the form says nothing of other devices.
+ *
  * @fires unlock-done - this device is unlocked; `detail` is an `UnlockDoneDetail`
  * @fires needs-join - the user chose to add this device from another one: show `<conseal-join>`
  * @fires needs-passphrase - with `recovery`, the user went back from the recovery form it opened on: show the app's
@@ -44,6 +47,9 @@ export class ConsealUnlock extends CircleElement
      */
     @property({ type: Boolean }) recovery = false;
 
+    /** For a circle with no join: a device it doesn't know opens on the recovery form. */
+    @property({ type: Boolean, attribute: 'no-join' }) noJoin = false;
+
     @state() private _mode: Mode = 'checking';
     @state() private _passphrase = '';
     @state() private _mnemonic = '';
@@ -53,6 +59,8 @@ export class ConsealUnlock extends CircleElement
     @state() private _busy = false;
     /** Whether the recovery form was reached from the choice, which going back from it shows again. */
     @state() private _fromChoice = false;
+    /** Whether the recovery form is all there is: a device the circle doesn't know, where there is no join. */
+    @state() private _recoveryOnly = false;
 
     protected override async start(circle: CircleClient): Promise<void>
     {
@@ -60,7 +68,8 @@ export class ConsealUnlock extends CircleElement
         {
             // A device with no keys, or one the server no longer knows, has to join or recover.
             const registered = await circle.status() !== 'unregistered' && await circle.isRegistered();
-            this._mode = !registered ? 'choice' : this.recovery ? 'recovery' : 'passphrase';
+            this._recoveryOnly = !registered && this.noJoin;
+            this._mode = registered ? (this.recovery ? 'recovery' : 'passphrase') : this.noJoin ? 'recovery' : 'choice';
         }
         catch (error)
         {
@@ -142,10 +151,12 @@ export class ConsealUnlock extends CircleElement
                     <div class="heading">Recover your account</div>
                     <div class="sub">Enter your 24-word recovery phrase, and choose a new passphrase for this device.</div>
                 </div>
-                <div class="warning">
-                    Recovering removes your other devices from your circle, in case they're lost. Add them again
-                    afterwards.
-                </div>
+                ${this.noJoin ? nothing : html`
+                    <div class="warning">
+                        Recovering removes your other devices from your circle, in case they're lost. Add them again
+                        afterwards.
+                    </div>
+                `}
                 <div class="stack">
                     <div>
                         <label for="mnemonic">Recovery phrase</label>
@@ -173,7 +184,9 @@ export class ConsealUnlock extends CircleElement
                     >
                         ${this._busy ? 'Recovering…' : 'Recover'}
                     </button>
-                    <button class="link" @click=${this._onBack}>${this._fromChoice ? 'Back' : 'Back to the passphrase'}</button>
+                    ${this._recoveryOnly ? nothing : html`
+                        <button class="link" @click=${this._onBack}>${this._fromChoice ? 'Back' : 'Back to the passphrase'}</button>
+                    `}
                 </div>
             </div>
         `;

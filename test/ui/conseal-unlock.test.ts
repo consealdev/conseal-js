@@ -145,6 +145,22 @@ describe('<conseal-unlock>', () => {
         expect(textOf(await unlock(device(server), true))).to.include('This device isn\'t in your circle');
     });
 
+    it('opens a device with no keys on the recovery form, with no join, when the circle has none', async () => {
+        const server = new FakeCircleServer();
+        const { mnemonic } = await device(server).setup(PASSPHRASE);
+        const circle = device(server);
+        const element = await fixture<ConsealUnlock>(html`<conseal-unlock app-name="Pinner" no-join .circle=${circle}></conseal-unlock>`);
+        await waitUntil(() => textOf(element).includes('Recover your account'), 'The recovery form didn\'t open.');
+
+        expect(textOf(element)).not.to.include('Add this device from another one');
+        expect(textOf(element)).not.to.include('other devices');
+        expect(textOf(element)).not.to.include('Back');
+        const done = oneEvent(element, 'unlock-done');
+        await recover(element, mnemonic);
+        await done;
+        expect(await circle.status()).to.equal('unlocked');
+    });
+
     it('goes back to the two ways in from a recovery form reached through them', async () => {
         const server = new FakeCircleServer();
         await device(server).setup(PASSPHRASE);
