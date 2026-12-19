@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 
 import { fromBase64 } from '../core/index.js';
+import { isRecordId } from './collections.js';
+import { SyncConfigError } from './errors.js';
+import { ENGINE_COLLECTION_PREFIX } from './identity.js';
+import type { SyncRecord } from './sync-transport.js';
 
 /**
  * What the cloud transports share, which keep the sealed records as JSON files in the user's own storage: a value as a
- * file's bytes and back, and a wait that a signal can cut short.
+ * file's bytes and back, the collection ids and record files, and a wait that a signal can cut short.
  */
+
+const COLLECTION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** A value as the UTF-8 bytes of its JSON, as a file holds it. */
 export function jsonBytes(value: unknown): Uint8Array
@@ -71,4 +77,51 @@ export function delay(ms: number, signal?: AbortSignal): Promise<void>
         }, ms);
         signal?.addEventListener('abort', onAbort, { once: true });
     });
+}
+
+/**
+ * Checks the app's collection ids, which name folders: `paths` says whose, for the error. None can clash with the
+ * keyring's, since an id that starts with `_` is refused.
+ */
+export function checkCollectionIds(ids: string[], paths: string): void
+{
+    const seen = new Map<string, string>();
+    for (const id of ids)
+    {
+        if (!COLLECTION_ID.test(id)) throw new SyncConfigError(`Collection id "${id}" isn't 1 to 64 of A-Z, a-z, 0-9, _ and -.`);
+        if (id.startsWith(ENGINE_COLLECTION_PREFIX))
+        {
+            throw new SyncConfigError(`Collection id "${id}" starts with ${ENGINE_COLLECTION_PREFIX}, which marks the engine's own collections.`);
+        }
+        const other = seen.get(id.toLowerCase());
+        if (other !== undefined) throw new SyncConfigError(`Collection ids ${other} and ${id} differ only in case, and ${paths} paths don't tell them apart.`);
+        seen.set(id.toLowerCase(), id);
+    }
+}
+
+/** The record id a file's name gives, or undefined for a file that isn't a record's. */
+export function recordIdOf(name: string): string | undefined
+{
+    const id = name.endsWith('.json') ? name.slice(0, -'.json'.length) : undefined;
+    return id !== undefined && isRecordId(id) ? id : undefined;
+}
+
+/**
+ * A record's file as the contract's record. A file that holds neither a sealed record nor a tombstone comes back live
+ * with no ciphertext, which the engine reports as unreadable. `seq` is 0: nothing in `/sync` reads it.
+ */
+export function recordOf(id: string, version: string, content: unknown): SyncRecord
+{
+    const { ciphertext, iv, wrappedDek, deletedAt } = isRecord(content) ? content : {};
+    if (typeof deletedAt === 'string') return { id, ciphertext: null, iv: null, wrappedDek: null, version, seq: 0, deletedAt };
+    const sealed = typeof ciphertext === 'string' && typeof iv === 'string' && typeof wrappedDek === 'string';
+    return {
+        id,
+        ciphertext: sealed ? ciphertext : null,
+        iv: sealed ? iv : null,
+        wrappedDek: sealed ? wrappedDek : null,
+        version,
+        seq: 0,
+        deletedAt: null,
+    };
 }

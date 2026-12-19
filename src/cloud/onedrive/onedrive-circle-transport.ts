@@ -2,6 +2,20 @@
 
 import type { JoinRequest } from '../../core/index.js';
 import { historyFileStem, isRecord, jsonBytes, parseJsonBytes } from '../../sync/cloud-files.js';
+import {
+    commitmentOf,
+    deviceFile,
+    deviceOf,
+    historyOf,
+    idOf,
+    passOver,
+    staleRotation,
+    unknownDevice,
+    UUID,
+    type CommitmentFile,
+    type DeviceFile,
+    type HistoryFile,
+} from '../../sync/circle-files.js';
 import type {
     CircleHistory,
     CircleTransport,
@@ -11,7 +25,7 @@ import type {
     PendingJoinRequest,
     StoredDevice,
 } from '../../sync/circle-transport.js';
-import type { EncodedSealed, EncodedSealedHistory, EncodedSealedMeta, EncodedWrappedAek } from '../../sync/encoding.js';
+import type { EncodedSealed, EncodedSealedMeta, EncodedWrappedAek } from '../../sync/encoding.js';
 import { SyncProtocolError, SyncTransportError } from '../../sync/errors.js';
 import { checkedFolder, isConflict, OneDriveClient, type OneDriveFile } from './onedrive-client.js';
 import type { OneDriveTransportOptions } from './onedrive-sync-transport.js';
@@ -22,35 +36,12 @@ const JOIN_TTL_MS = 5 * 60 * 1000;
 /** How long a join request's files stay after their last write, answered or not, before a device listing joins deletes them. */
 const STALE_JOIN_MS = 2 * JOIN_TTL_MS;
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const CHALLENGE_ID = /^[0-9a-f]{32}$/;
 const REQUEST_FILE = /^([0-9a-f]{32})\.json$/;
 const ANSWER_FILE = /^([0-9a-f]{32})\.answer\.json$/;
 
 /** A commitment file's name: `commitment.json` for generation 0, and `commitment.<generation>.json` after a rotation. */
 const COMMITMENT_FILE = /^commitment(?:\.([1-9][0-9]*))?\.json$/;
-
-/** A device's file: its wrapped AEK, its name and platform sealed under the AEK, and when it joined. */
-interface DeviceFile
-{
-    wrappedAek: EncodedWrappedAek;
-    sealedMeta?: EncodedSealedMeta | undefined;
-    registeredAt?: string | undefined;
-}
-
-/** A commitment file: the circle's AEK commitment, and its generation, which the file's name gives too. */
-interface CommitmentFile
-{
-    aekCommitment: string;
-    generation: number;
-}
-
-/** A history file: the sealed earlier AEKs, and the generation of the circle they were written for. */
-interface HistoryFile
-{
-    generation: number;
-    sealedHistory: EncodedSealedHistory;
-}
 
 /** A join request's answer: the approval, with the AEK sealed for the joining device, or a denial. */
 type JoinAnswer =
@@ -466,16 +457,6 @@ function newChallengeId(): string
     return [...crypto.getRandomValues(new Uint8Array(16))].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-function unknownDevice(): SyncTransportError
-{
-    return new SyncTransportError(403, { code: 'unknown_device', message: 'The circle has no such device.' });
-}
-
-function staleRotation(): SyncTransportError
-{
-    return new SyncTransportError(409, { code: 'stale_rotation', message: 'The circle was rotated since this device read it.' });
-}
-
 function joinExpired(): SyncTransportError
 {
     return new SyncTransportError(410, { code: 'join_expired', message: 'The join request has expired.' });
@@ -484,20 +465,6 @@ function joinExpired(): SyncTransportError
 function notPending(): SyncTransportError
 {
     return new SyncTransportError(409, { code: 'join_not_pending', message: 'The join request is answered already.' });
-}
-
-/** What a file read gives, or undefined for a file that doesn't parse, so one bad file leaves a listing whole. */
-async function passOver<T>(read: Promise<T | undefined>): Promise<T | undefined>
-{
-    try
-    {
-        return await read;
-    }
-    catch (error)
-    {
-        if (error instanceof SyncProtocolError) return undefined;
-        throw error;
-    }
 }
 
 /** How long ago OneDrive received the file's last write, by this device's clock. */
@@ -511,55 +478,9 @@ function isExpired(file: OneDriveFile): boolean
     return ageOf(file) > JOIN_TTL_MS;
 }
 
-/** The id a file's name gives, `<id>.json`, or undefined for a file that isn't the circle's. */
-function idOf(name: string, pattern: RegExp): string | undefined
-{
-    const id = name.endsWith('.json') ? name.slice(0, -'.json'.length) : '';
-    return pattern.test(id) ? id : undefined;
-}
-
 function commitmentFile(aekCommitment: string, generation: number): CommitmentFile
 {
     return { aekCommitment, generation };
-}
-
-function commitmentOf(value: unknown): CommitmentFile | undefined
-{
-    if (!isRecord(value)) return undefined;
-    const { aekCommitment, generation } = value;
-    if (typeof aekCommitment !== 'string' || typeof generation !== 'number' || !Number.isInteger(generation) || generation < 0) return undefined;
-    return { aekCommitment, generation };
-}
-
-function historyOf(value: unknown): HistoryFile | undefined
-{
-    if (!isRecord(value) || !isRecord(value['sealedHistory'])) return undefined;
-    const { generation } = value;
-    const { ciphertext, iv } = value['sealedHistory'];
-    if (typeof generation !== 'number' || !Number.isInteger(generation) || typeof ciphertext !== 'string' || typeof iv !== 'string') return undefined;
-    return { generation, sealedHistory: { ciphertext, iv } };
-}
-
-function deviceFile(wrappedAek: EncodedWrappedAek, sealedMeta: EncodedSealedMeta | undefined, registeredAt: string | undefined): DeviceFile
-{
-    return { wrappedAek, sealedMeta, registeredAt: registeredAt ?? new Date().toISOString() };
-}
-
-function deviceOf(value: unknown): DeviceFile | undefined
-{
-    if (!isRecord(value) || !isRecord(value['wrappedAek'])) return undefined;
-    const { wrappedKey, salt } = value['wrappedAek'];
-    if (typeof wrappedKey !== 'string' || typeof salt !== 'string') return undefined;
-    const registeredAt = typeof value['registeredAt'] === 'string' ? value['registeredAt'] : undefined;
-    return { wrappedAek: { wrappedKey, salt }, sealedMeta: sealedMetaOf(value['sealedMeta']), registeredAt };
-}
-
-/** A device file's sealed name and platform, or undefined when it has none, or one that isn't shaped like one. */
-function sealedMetaOf(value: unknown): EncodedSealedMeta | undefined
-{
-    if (!isRecord(value)) return undefined;
-    const { ciphertext, iv } = value;
-    return typeof ciphertext === 'string' && typeof iv === 'string' ? { ciphertext, iv } : undefined;
 }
 
 function answerOf(value: unknown): JoinAnswer | undefined

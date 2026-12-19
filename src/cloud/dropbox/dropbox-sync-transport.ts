@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 
-import { delay, isRecord, jsonBytes, parseJsonBytes } from '../../sync/cloud-files.js';
+import { checkCollectionIds, delay, isRecord, jsonBytes, parseJsonBytes, recordIdOf, recordOf } from '../../sync/cloud-files.js';
 import { isRecordId, type CollectionDefinition } from '../../sync/collections.js';
-import { SyncConfigError, SyncProtocolError, SyncTransportError } from '../../sync/errors.js';
+import { SyncProtocolError, SyncTransportError } from '../../sync/errors.js';
 import type { FetchFunction } from '../../sync/fetch-client.js';
-import { ENGINE_COLLECTION_PREFIX, KEYRING_COLLECTION } from '../../sync/identity.js';
+import { KEYRING_COLLECTION } from '../../sync/identity.js';
 import type { PushItem, PushResult, SyncConfig, SyncPage, SyncRecord, SyncTransport } from '../../sync/sync-transport.js';
 import {
     checkedFolder,
@@ -36,8 +36,6 @@ const MAX_PAGE_ITEMS = 100;
 
 /** How long one wait for a change lasts, in seconds, before `waitForChange` returns false. */
 const LONGPOLL_TIMEOUT_SECONDS = 90;
-
-const COLLECTION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** Where the transports keep an app's data, and how they reach Dropbox. */
 export interface DropboxTransportOptions
@@ -97,7 +95,7 @@ export class DropboxSyncTransport implements SyncTransport
         this._client = new DropboxClient(options.accessToken, options.fetch);
         this._folder = checkedFolder(options.folder);
         const ids = Object.values(options.collections).map(c => c.id);
-        checkCollectionIds(ids);
+        checkCollectionIds(ids, 'Dropbox\'s');
         this._config = {
             collections: [KEYRING_COLLECTION, ...ids].map(id => ({ id, maxRecordBytes: MAX_RECORD_BYTES, maxBlobBytes: MAX_UPLOAD_BYTES })),
             maxBatchItems: MAX_BATCH_ITEMS,
@@ -303,48 +301,4 @@ export class DropboxSyncTransport implements SyncTransport
         }
         return `${this._collectionFolder(collectionId)}/${recordId}/${blobId}`;
     }
-}
-
-/** Checks the app's collection ids. None can clash with the keyring's: an id that starts with `_` is refused. */
-function checkCollectionIds(ids: string[]): void
-{
-    const seen = new Map<string, string>();
-    for (const id of ids)
-    {
-        if (!COLLECTION_ID.test(id)) throw new SyncConfigError(`Collection id "${id}" isn't 1 to 64 of A-Z, a-z, 0-9, _ and -.`);
-        if (id.startsWith(ENGINE_COLLECTION_PREFIX))
-        {
-            throw new SyncConfigError(`Collection id "${id}" starts with ${ENGINE_COLLECTION_PREFIX}, which marks the engine's own collections.`);
-        }
-        const other = seen.get(id.toLowerCase());
-        if (other !== undefined) throw new SyncConfigError(`Collection ids ${other} and ${id} differ only in case, and Dropbox's paths don't tell them apart.`);
-        seen.set(id.toLowerCase(), id);
-    }
-}
-
-/** The record id a file's name gives, or undefined for a file that isn't a record's. */
-function recordIdOf(name: string): string | undefined
-{
-    const id = name.endsWith('.json') ? name.slice(0, -'.json'.length) : undefined;
-    return id !== undefined && isRecordId(id) ? id : undefined;
-}
-
-/**
- * A record's file as the contract's record. A file that holds neither a sealed record nor a tombstone comes back live
- * with no ciphertext, which the engine reports as unreadable. `seq` is 0: nothing in `/sync` reads it.
- */
-function recordOf(id: string, version: string, content: unknown): SyncRecord
-{
-    const { ciphertext, iv, wrappedDek, deletedAt } = isRecord(content) ? content : {};
-    if (typeof deletedAt === 'string') return { id, ciphertext: null, iv: null, wrappedDek: null, version, seq: 0, deletedAt };
-    const sealed = typeof ciphertext === 'string' && typeof iv === 'string' && typeof wrappedDek === 'string';
-    return {
-        id,
-        ciphertext: sealed ? ciphertext : null,
-        iv: sealed ? iv : null,
-        wrappedDek: sealed ? wrappedDek : null,
-        version,
-        seq: 0,
-        deletedAt: null,
-    };
 }
