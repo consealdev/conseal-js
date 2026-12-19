@@ -161,6 +161,33 @@ describe('<conseal-unlock>', () => {
         expect(await circle.status()).to.equal('unlocked');
     });
 
+    it('offers the passphrase of a device in the circle when the circle can\'t be read, as with a folder that is gone', async () => {
+        const server = new FakeCircleServer();
+        const transport = server.transport();
+        const circle = new CircleClient({ transport, store: new MemoryCircleStore() });
+        await circle.setup(PASSPHRASE);
+        await circle.lock();
+        transport.getWrappedAek = () => Promise.reject(new DOMException('The folder is gone.', 'NotFoundError'));
+
+        const element = await unlock(circle);
+
+        expect(element.shadowRoot!.querySelector('#passphrase')).to.exist;
+    });
+
+    it('says the recovery failed, not that the phrase is wrong, when the circle can\'t be read', async () => {
+        const server = new FakeCircleServer();
+        const { mnemonic } = await device(server).setup(PASSPHRASE);
+        const transport = server.transport();
+        const element = await unlock(new CircleClient({ transport, store: new MemoryCircleStore() }));
+        transport.getCommitment = () => Promise.reject(new DOMException('No access to the folder.', 'NotAllowedError'));
+
+        await press(element, 'I\'ve lost all my devices: use my recovery phrase');
+        await recover(element, mnemonic);
+
+        await waitUntil(() => textOf(element).includes('Recovery failed'), 'No failure message.');
+        expect(textOf(element)).not.to.include('valid recovery phrase');
+    });
+
     it('goes back to the two ways in from a recovery form reached through them', async () => {
         const server = new FakeCircleServer();
         await device(server).setup(PASSPHRASE);

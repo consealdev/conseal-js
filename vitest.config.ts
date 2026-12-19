@@ -1,5 +1,5 @@
 import { playwright } from '@vitest/browser-playwright';
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 
 export default defineConfig({
     test: {
@@ -11,7 +11,8 @@ export default defineConfig({
                 test: {
                     name: 'node',
                     environment: 'node',
-                    include: ['test/core/**/*.test.ts', 'test/sync/**/*.test.ts', 'test/cloud/{dropbox,onedrive}/**/*.test.ts'],
+                    include: ['test/core/**/*.test.ts', 'test/sync/**/*.test.ts', 'test/cloud/**/*.test.ts'],
+                    exclude: [...configDefaults.exclude, 'test/cloud/folder/**'],
                     setupFiles: ['./test/support/setup.ts'],
                 },
             },

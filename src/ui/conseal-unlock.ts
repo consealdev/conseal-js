@@ -17,6 +17,16 @@ export type UnlockDoneDetail =
 type Mode = 'checking' | 'passphrase' | 'recovery' | 'choice';
 
 /**
+ * Whether an error is the circle's transport failing to reach it: the server or the storage refused or failed, the network
+ * did (`fetch` throws a `TypeError`), or the browser did, such as a folder that is gone or not allowed, or a call that ran
+ * out of time.
+ */
+function isTransportFailure(error: unknown): boolean
+{
+    return error instanceof SyncTransportError || error instanceof TypeError || error instanceof DOMException;
+}
+
+/**
  * Unlocks this device with its passphrase. A device the circle doesn't know is offered the two ways in: joining from
  * another device, which the app shows with `<conseal-join>`, or recovering from the recovery phrase, here. A
  * recovery removes the circle's other devices, since they may be lost.
@@ -73,8 +83,9 @@ export class ConsealUnlock extends CircleElement
         }
         catch (error)
         {
-            // Offline, or the server failed: let the user try the passphrase, or the phrase, which reports the problem.
-            if (!(error instanceof SyncTransportError) && !(error instanceof TypeError)) throw error;
+            // The circle can't be read: let the user try the passphrase, which needs no transport, or the phrase, which
+            // reports the problem.
+            if (!isTransportFailure(error)) throw error;
             this._mode = this.recovery ? 'recovery' : 'passphrase';
         }
     }
@@ -277,7 +288,11 @@ export class ConsealUnlock extends CircleElement
         catch (error)
         {
             this._passphrase = '';
-            if (error instanceof DeviceNotRegisteredError) this._mode = 'choice';
+            if (error instanceof DeviceNotRegisteredError)
+            {
+                this._recoveryOnly = this.noJoin;
+                this._mode = this.noJoin ? 'recovery' : 'choice';
+            }
             else if (error instanceof WrongPassphraseError) this._error = 'Wrong passphrase. Check it and try again.';
             else this._error = errorText(error, 'This device couldn\'t be unlocked. Try again.');
         }
@@ -318,7 +333,7 @@ export class ConsealUnlock extends CircleElement
             {
                 this._error = 'This recovery phrase doesn\'t belong to your account. Check the words and try again.';
             }
-            else if (error instanceof SyncTransportError || error instanceof TypeError)
+            else if (isTransportFailure(error))
             {
                 this._error = errorText(error, 'Recovery failed. Try again.');
             }

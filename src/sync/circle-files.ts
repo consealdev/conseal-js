@@ -97,7 +97,7 @@ export function deviceOf(value: unknown): DeviceFile | undefined
 }
 
 /** A device file's sealed name and platform, or undefined when it has none, or one that isn't shaped like one. */
-export function sealedMetaOf(value: unknown): EncodedSealedMeta | undefined
+function sealedMetaOf(value: unknown): EncodedSealedMeta | undefined
 {
     if (!isRecord(value)) return undefined;
     const { ciphertext, iv } = value;

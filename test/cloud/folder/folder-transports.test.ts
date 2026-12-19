@@ -237,6 +237,20 @@ describe('FolderSyncTransport', () => {
         expect(Object.keys(JSON.parse(await readText(directory, `sync/${NOTES}/${id}.json`)) as object)).toEqual(['deletedAt']);
     });
 
+    it('deletes one blob and leaves the record\'s others, and takes a delete of a blob already gone', async () => {
+        const directory = await newFolder();
+        const transport = link(directory);
+        const [recordId, kept, dropped] = [newRecordId(), newRecordId(), newRecordId()];
+        await transport.putBlob(NOTES, recordId, kept, new Uint8Array([1]));
+        await transport.putBlob(NOTES, recordId, dropped, new Uint8Array([2]));
+
+        await transport.deleteBlob(NOTES, recordId, dropped);
+        await transport.deleteBlob(NOTES, recordId, dropped);
+
+        expect(await transport.getBlob(NOTES, recordId, dropped)).toBeUndefined();
+        expect(await namesIn(directory, `sync/${NOTES}/${recordId}`)).toEqual([kept]);
+    });
+
     it('passes over a record file deleted outside the app, and writes it again on the next change', async () => {
         const { directory, one, two } = await twoDevices();
         const id = newRecordId();
@@ -392,6 +406,21 @@ describe('FolderCircleTransport', () => {
         const read = engine(directory, recovered);
         await read.sync();
         expect(await read.get('notes', id)).toEqual({ title: 'written before' });
+    });
+
+    it('revokes a device: its file goes, and the circle no longer lists it', async () => {
+        const directory = await newFolder();
+        const first = client(directory);
+        const { mnemonic, deviceId } = await first.setup(PASSPHRASE);
+        const second = client(directory);
+        const { deviceId: other } = await second.recover(mnemonic, PASSPHRASE);
+        const transport = new FolderCircleTransport({ directory });
+
+        await transport.revokeDevice(deviceId);
+        await transport.revokeDevice(deviceId);
+
+        expect(await namesIn(directory, 'circle/devices')).toEqual([`${other}.json`]);
+        expect((await transport.listDevices()).map(d => d.deviceId)).toEqual([other]);
     });
 
     it('refuses to revoke the last device', async () => {
