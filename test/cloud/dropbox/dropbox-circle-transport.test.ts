@@ -340,9 +340,12 @@ describe('DropboxCircleTransport', () => {
             return `${FOLDER}/circle/history/${historyFileStem(next.aekCommitment)}.json`;
         }
 
+        /** The commitment the circle has: the file of its highest generation. */
         function commitmentFile(dropbox: FakeDropbox): { aekCommitment: string; generation: number }
         {
-            return JSON.parse(text(dropbox.read(`${FOLDER}/circle/commitment.json`))) as { aekCommitment: string; generation: number };
+            const read = (path: string): { aekCommitment: string; generation: number } => JSON.parse(text(dropbox.read(path))) as { aekCommitment: string; generation: number };
+            const files = dropbox.files(`${FOLDER}/circle`).filter(path => /\/commitment(\.\d+)?\.json$/.test(path));
+            return files.map(read).sort((a, b) => b.generation - a.generation)[0]!;
         }
 
         it('writes the commitment with generation 0, and gives no history for a circle that was never rotated', async () => {
@@ -366,6 +369,7 @@ describe('DropboxCircleTransport', () => {
             expect(commitmentFile(dropbox)).toEqual({ aekCommitment: next.aekCommitment, generation: 1 });
             expect(await transport(dropbox).getCommitment()).toBe(next.aekCommitment);
             expect(dropbox.files(`${FOLDER}/circle`)).toEqual([
+                `${FOLDER}/circle/commitment.1.json`,
                 `${FOLDER}/circle/commitment.json`,
                 historyFile(next),
                 `${FOLDER}/circle/devices/${phoneId}.json`,
@@ -456,6 +460,7 @@ describe('DropboxCircleTransport', () => {
             await transport(dropbox).rotateCircle(next, phoneId);
 
             expect(dropbox.files(`${FOLDER}/circle`)).toEqual([
+                `${FOLDER}/circle/commitment.1.json`,
                 `${FOLDER}/circle/commitment.json`,
                 historyFile(next),
                 `${FOLDER}/circle/devices/${phoneId}.json`,

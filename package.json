@@ -24,6 +24,10 @@
             "types": "./dist/cloud/dropbox/index.d.ts",
             "import": "./dist/cloud/dropbox/index.js"
         },
+        "./cloud/folder": {
+            "types": "./dist/cloud/folder/index.d.ts",
+            "import": "./dist/cloud/folder/index.js"
+        },
         "./cloud/onedrive": {
             "types": "./dist/cloud/onedrive/index.d.ts",
             "import": "./dist/cloud/onedrive/index.js"
@@ -50,7 +54,7 @@
         "lint": "eslint .",
         "test": "vitest run --project node",
         "test:watch": "vitest --project node",
-        "test:browser": "vitest run --project browser"
+        "test:browser": "vitest run --project browser --project folder"
     },
     "dependencies": {
         "@scure/bip39": "^2.0.0"

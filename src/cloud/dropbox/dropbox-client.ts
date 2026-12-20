@@ -156,10 +156,26 @@ export class DropboxClient
         }
     }
 
-    /** The first page of a folder's listing, not recursive. */
-    public async list(path: string, limit: number): Promise<DropboxListing>
+    /** A file's metadata. Undefined when there is no such file, or a folder is at the path. */
+    public async metadata(path: string): Promise<DropboxFile | undefined>
     {
-        return listingOf(await this.rpc('files/list_folder', { path, recursive: false, limit }));
+        let body: unknown;
+        try
+        {
+            body = await this.rpc('files/get_metadata', { path });
+        }
+        catch (error)
+        {
+            if (isNotFound(error)) return undefined;
+            throw error;
+        }
+        return isRecord(body) && body['.tag'] === 'file' ? fileOf(body, 'files/get_metadata') : undefined;
+    }
+
+    /** The first page of a folder's listing: what is in it, and with `recursive` what is in its folders too. */
+    public async list(path: string, limit: number, recursive = false): Promise<DropboxListing>
+    {
+        return listingOf(await this.rpc('files/list_folder', { path, recursive, limit }));
     }
 
     /** The next page of a listing: the rest of it, then what changed since. */

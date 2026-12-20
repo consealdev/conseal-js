@@ -1,5 +1,5 @@
 import { playwright } from '@vitest/browser-playwright';
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 
 export default defineConfig({
     test: {
@@ -12,6 +12,7 @@ export default defineConfig({
                     name: 'node',
                     environment: 'node',
                     include: ['test/core/**/*.test.ts', 'test/sync/**/*.test.ts', 'test/cloud/**/*.test.ts'],
+                    exclude: [...configDefaults.exclude, 'test/cloud/folder/**'],
                     setupFiles: ['./test/support/setup.ts'],
                 },
             },
@@ -31,6 +32,21 @@ export default defineConfig({
                             { browser: 'firefox' },
                             { browser: 'webkit' },
                         ],
+                    },
+                },
+            },
+            // The folder transports, on the browser's private file system: only Chromium has the access they're for.
+            {
+                extends: true,
+                test: {
+                    name: 'folder',
+                    include: ['test/cloud/folder/**/*.test.ts'],
+                    browser: {
+                        enabled: true,
+                        provider: playwright(),
+                        headless: true,
+                        screenshotFailures: false,
+                        instances: [{ browser: 'chromium' }],
                     },
                 },
             },

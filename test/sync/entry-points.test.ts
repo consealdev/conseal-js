@@ -131,6 +131,35 @@ describe('the OneDrive entry point', () => {
     });
 });
 
+describe('the folder entry point', () => {
+    it('loads in Node, with no DOM', async () => {
+        expect(typeof document).toBe('undefined');
+
+        const folder = await import('../../src/cloud/folder/index.js');
+
+        expect(folder.FolderSyncTransport).toBeTypeOf('function');
+        expect(folder.FolderCircleTransport).toBeTypeOf('function');
+    });
+
+    it('imports only its own modules, the core and the sync modules, none of another storage\'s', () => {
+        const cloud = sources('cloud/folder');
+        const allowed = [/^\.\/[a-z-]+\.js$/, /^\.\.\/\.\.\/core\/index\.js$/, /^\.\.\/\.\.\/sync\/[a-z-]+\.js$/];
+
+        expect(cloud.length).toBeGreaterThanOrEqual(4);
+        expect(outside(cloud, allowed)).toEqual([]);
+    });
+
+    it('is imported by nothing but itself, so an app that uses another storage loads none of its code', () => {
+        const others = [...sources('core'), ...sources('sync'), ...sources('ui'), ...sources('cloud/dropbox'), ...sources('cloud/onedrive')];
+
+        const leaks = others.flatMap(file => importsOf(file)
+            .filter(specifier => specifier.includes('/folder/'))
+            .map(specifier => `${relative(SRC, file)}: ${specifier}`));
+
+        expect(leaks).toEqual([]);
+    });
+});
+
 describe('the components', () => {
     const components = sources('ui');
 

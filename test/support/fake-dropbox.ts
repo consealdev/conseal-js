@@ -168,6 +168,8 @@ export class FakeDropbox
     {
         switch (endpoint)
         {
+            case 'files/get_metadata':
+                return this._metadata(String(args['path']));
             case 'files/list_folder':
                 return this._list(String(args['path']), args['recursive'] === true, Number(args['limit'] ?? 2000));
             case 'files/list_folder/continue':
@@ -203,6 +205,13 @@ export class FakeDropbox
         const file = path.startsWith('rev:') ? this._revisions.get(path.slice(4)) : this._nodes.get(path.toLowerCase());
         if (file?.kind !== 'file') return apiError(409, 'path/not_found/..', 'path');
         return { status: 200, bytes: file.bytes, result: metadataOf(file) };
+    }
+
+    private _metadata(path: string): Answer
+    {
+        const node = this._nodes.get(path.toLowerCase());
+        if (node === undefined) return apiError(409, 'path/not_found/..', 'path');
+        return { status: 200, body: metadataOf(node) };
     }
 
     private _list(path: string, recursive: boolean, limit: number): Answer

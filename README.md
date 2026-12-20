@@ -7,8 +7,8 @@ and has the circle's screens as Lit components. The server stores and orders cip
 
 The server is [Conseal for ASP.NET Core](https://github.com/consealdev/conseal-dotnet), or any backend built to the same
 [contract](https://github.com/consealdev/conseal/tree/main/spec). With no server, the records and the circle are files
-in the app's folder on the user's own Dropbox or personal OneDrive, which holds what a server would: ciphertext and
-wrapped keys.
+on the user's own Dropbox or personal OneDrive, or in a folder on their computer. The files hold what a server would:
+ciphertext and wrapped keys.
 
 ## Installation
 
@@ -16,7 +16,7 @@ wrapped keys.
 npm install @consealdev/conseal
 ```
 
-The package has five entry points:
+The package has six entry points:
 
 | Import | Holds |
 |---|---|
@@ -24,6 +24,7 @@ The package has five entry points:
 | `@consealdev/conseal/sync` | `CircleClient`, which joins a device to the user's circle, and `SyncEngine`, which syncs their records between devices, with the transports and stores they use |
 | `@consealdev/conseal/cloud/dropbox` | The sync and circle transports on the user's own Dropbox, with no server, and the Dropbox sign-in |
 | `@consealdev/conseal/cloud/onedrive` | The sync and circle transports on the user's own personal OneDrive, with no server, and the Microsoft sign-in |
+| `@consealdev/conseal/cloud/folder` | The sync and circle transports on a folder of the user's computer, with no server, in Chrome and Edge on desktop |
 | `@consealdev/conseal/ui` | The circle's screens, as Lit components. Needs `lit` |
 
 It is ESM only. It runs in browsers and in Node.js 20 or newer, anything with `crypto.subtle`. Key storage needs IndexedDB.
@@ -146,6 +147,30 @@ const sync = new SyncEngine<Notes>({
 Microsoft ends a browser app's sign-in 24 hours after it starts. `onedriveTokenSource` then throws a `401`, and the app
 signs in again with `startOneDriveSignIn(app, { loginHint: tokens.loginHint })`, which asks the user to confirm, not
 to pick an account.
+
+## Keeping data in a folder
+
+In Chrome and Edge on a desktop computer, the user can choose a folder that holds the sealed records and the circle's
+files, with no account at a provider. Every storage keeps the same files in the same folders, so data copied into the
+folder from a Dropbox or a OneDrive opens as it is, with the same recovery phrase.
+
+```ts
+import { FolderCircleTransport, FolderSyncTransport } from '@consealdev/conseal/cloud/folder';
+
+const directory = await showDirectoryPicker({ mode: 'readwrite' });  // on a click
+const circle = new CircleClient({ transport: new FolderCircleTransport({ directory }) });
+const sync = new SyncEngine<Notes>({
+    collections,
+    transport: new FolderSyncTransport({ directory, collections }),
+    store,
+    keyring: circle,
+});
+```
+
+A folder is for one browser on one computer. Don't use it from another browser or browser profile, or keep it in a
+folder that a sync client copies: writes made at once may be lost. There is no join, so a browser that didn't set the
+folder up recovers with the recovery phrase: `<conseal-unlock no-join>` opens on it. Keep the handle, in IndexedDB, to
+use the folder again: the browser may ask the user for access again, with `requestPermission` on a click.
 
 ## The circle's screens
 

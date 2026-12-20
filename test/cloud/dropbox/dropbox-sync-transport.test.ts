@@ -70,9 +70,9 @@ function device(u: User, link: DropboxSyncTransport = transport(u)): SyncEngine<
     });
 }
 
-function recordPath(collectionId: string, id: string): string
+function recordPath(collectionId: string, id: string, version = 1): string
 {
-    return `${FOLDER}/sync/${collectionId}/${id}.json`;
+    return `${FOLDER}/sync/${collectionId}/${id}/${id}.${version}.json`;
 }
 
 /** Waits until `ready` holds, a turn of the event loop at a time. */
@@ -126,15 +126,15 @@ describe('DropboxSyncTransport', () => {
         await laptop.sync();
 
         expect(await laptop.openBlob('notes', id, attachment)).toEqual(bytes);
-        expect(u.dropbox.files(`${FOLDER}/sync/${NOTES}/${id}`)).toEqual([`${FOLDER}/sync/${NOTES}/${id}/${attachment.id}`]);
+        expect(u.dropbox.files(`${FOLDER}/sync/${NOTES}/${id}`)).toEqual([recordPath(NOTES, id), `${FOLDER}/sync/${NOTES}/${id}/${attachment.id}`].sort());
 
         await laptop.remove('notes', id);
         await laptop.sync();
         await phone.sync();
 
         expect(await phone.get('notes', id)).toBeUndefined();
-        expect(u.dropbox.files(`${FOLDER}/sync/${NOTES}/${id}`)).toEqual([]);
-        expect(Object.keys(JSON.parse(text(u.dropbox.read(recordPath(NOTES, id)))))).toEqual(['deletedAt']);
+        expect(u.dropbox.files(`${FOLDER}/sync/${NOTES}/${id}`)).toEqual([recordPath(NOTES, id, 2)]);
+        expect(Object.keys(JSON.parse(text(u.dropbox.read(recordPath(NOTES, id, 2)))))).toEqual(['deletedAt']);
     });
 
     it('merges a conflict: a write over a file another device changed since', async () => {
@@ -235,7 +235,7 @@ describe('DropboxSyncTransport', () => {
         expect((await phone.sync()).failed).toEqual([]);
         await laptop.sync();
 
-        expect(u.dropbox.read(recordPath(NOTES, id))).toBeDefined();
+        expect(u.dropbox.files(`${FOLDER}/sync/${NOTES}/${id}`)).toEqual([recordPath(NOTES, id, 2)]);
         expect(await laptop.get('notes', id)).toEqual({ title: 'final' });
     });
 

@@ -17,12 +17,25 @@ export type UnlockDoneDetail =
 type Mode = 'checking' | 'passphrase' | 'recovery' | 'choice';
 
 /**
+ * Whether an error is the circle's transport failing to reach it: the server or the storage refused or failed, the network
+ * did (`fetch` throws a `TypeError`), or the browser did, such as a folder that is gone or not allowed, or a call that ran
+ * out of time.
+ */
+function isTransportFailure(error: unknown): boolean
+{
+    return error instanceof SyncTransportError || error instanceof TypeError || error instanceof DOMException;
+}
+
+/**
  * Unlocks this device with its passphrase. A device the circle doesn't know is offered the two ways in: joining from
  * another device, which the app shows with `<conseal-join>`, or recovering from the recovery phrase, here. A
  * recovery removes the circle's other devices, since they may be lost.
  *
  * An app that asks for the passphrase on a screen of its own, such as one that also offers a passkey, shows this element
  * with `recovery` for its "Forgot your passphrase?": it opens on the recovery form.
+ *
+ * With a transport that has no join, such as a folder's, give it `no-join`: a device the circle doesn't know opens on the
+ * recovery form, with no offer to join and no way back, and the form says nothing of other devices.
  *
  * @fires unlock-done - this device is unlocked; `detail` is an `UnlockDoneDetail`
  * @fires needs-join - the user chose to add this device from another one: show `<conseal-join>`
@@ -44,6 +57,9 @@ export class ConsealUnlock extends CircleElement
      */
     @property({ type: Boolean }) recovery = false;
 
+    /** For a circle with no join: a device it doesn't know opens on the recovery form. */
+    @property({ type: Boolean, attribute: 'no-join' }) noJoin = false;
+
     @state() private _mode: Mode = 'checking';
     @state() private _passphrase = '';
     @state() private _mnemonic = '';
@@ -53,6 +69,8 @@ export class ConsealUnlock extends CircleElement
     @state() private _busy = false;
     /** Whether the recovery form was reached from the choice, which going back from it shows again. */
     @state() private _fromChoice = false;
+    /** Whether the recovery form is all there is: a device the circle doesn't know, where there is no join. */
+    @state() private _recoveryOnly = false;
 
     protected override async start(circle: CircleClient): Promise<void>
     {
@@ -60,12 +78,14 @@ export class ConsealUnlock extends CircleElement
         {
             // A device with no keys, or one the server no longer knows, has to join or recover.
             const registered = await circle.status() !== 'unregistered' && await circle.isRegistered();
-            this._mode = !registered ? 'choice' : this.recovery ? 'recovery' : 'passphrase';
+            this._recoveryOnly = !registered && this.noJoin;
+            this._mode = registered ? (this.recovery ? 'recovery' : 'passphrase') : this.noJoin ? 'recovery' : 'choice';
         }
         catch (error)
         {
-            // Offline, or the server failed: let the user try the passphrase, or the phrase, which reports the problem.
-            if (!(error instanceof SyncTransportError) && !(error instanceof TypeError)) throw error;
+            // The circle can't be read: let the user try the passphrase, which needs no transport, or the phrase, which
+            // reports the problem.
+            if (!isTransportFailure(error)) throw error;
             this._mode = this.recovery ? 'recovery' : 'passphrase';
         }
     }
@@ -142,10 +162,12 @@ export class ConsealUnlock extends CircleElement
                     <div class="heading">Recover your account</div>
                     <div class="sub">Enter your 24-word recovery phrase, and choose a new passphrase for this device.</div>
                 </div>
-                <div class="warning">
-                    Recovering removes your other devices from your circle, in case they're lost. Add them again
-                    afterwards.
-                </div>
+                ${this.noJoin ? nothing : html`
+                    <div class="warning">
+                        Recovering removes your other devices from your circle, in case they're lost. Add them again
+                        afterwards.
+                    </div>
+                `}
                 <div class="stack">
                     <div>
                         <label for="mnemonic">Recovery phrase</label>
@@ -173,7 +195,9 @@ export class ConsealUnlock extends CircleElement
                     >
                         ${this._busy ? 'Recovering…' : 'Recover'}
                     </button>
-                    <button class="link" @click=${this._onBack}>${this._fromChoice ? 'Back' : 'Back to the passphrase'}</button>
+                    ${this._recoveryOnly ? nothing : html`
+                        <button class="link" @click=${this._onBack}>${this._fromChoice ? 'Back' : 'Back to the passphrase'}</button>
+                    `}
                 </div>
             </div>
         `;
@@ -264,7 +288,11 @@ export class ConsealUnlock extends CircleElement
         catch (error)
         {
             this._passphrase = '';
-            if (error instanceof DeviceNotRegisteredError) this._mode = 'choice';
+            if (error instanceof DeviceNotRegisteredError)
+            {
+                this._recoveryOnly = this.noJoin;
+                this._mode = this.noJoin ? 'recovery' : 'choice';
+            }
             else if (error instanceof WrongPassphraseError) this._error = 'Wrong passphrase. Check it and try again.';
             else this._error = errorText(error, 'This device couldn\'t be unlocked. Try again.');
         }
@@ -305,7 +333,7 @@ export class ConsealUnlock extends CircleElement
             {
                 this._error = 'This recovery phrase doesn\'t belong to your account. Check the words and try again.';
             }
-            else if (error instanceof SyncTransportError || error instanceof TypeError)
+            else if (isTransportFailure(error))
             {
                 this._error = errorText(error, 'Recovery failed. Try again.');
             }
