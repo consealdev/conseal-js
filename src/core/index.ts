@@ -68,3 +68,16 @@ export {
     finalizeChannelJoin,
 } from './channel.js';
 export type { ChannelJoinRequest } from './channel.js';
+
+// One sealed session with a device outside the circle (Pairing)
+export {
+    createPairingOffer,
+    encodePairingOffer,
+    decodePairingOffer,
+    acceptPairingOffer,
+    completePairing,
+    sealPairingItem,
+    openPairingItem,
+    hashPairingToken,
+} from './pairing.js';
+export type { PairingOffer, PendingPairing, PairingRole, PairingSession } from './pairing.js';

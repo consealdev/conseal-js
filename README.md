@@ -20,7 +20,7 @@ The package has six entry points:
 
 | Import | Holds |
 |---|---|
-| `@consealdev/conseal` | The crypto core: sealing, passphrase key wrapping, ECDH and ECDSA, the recovery phrase, and the circle and channels that share keys |
+| `@consealdev/conseal` | The crypto core: sealing, passphrase key wrapping, ECDH and ECDSA, the recovery phrase, the circle and channels that share keys, and pairing a device outside the circle for one sealed session |
 | `@consealdev/conseal/sync` | `CircleClient`, which joins a device to the user's circle, and `SyncEngine`, which syncs their records between devices, with the transports and stores they use |
 | `@consealdev/conseal/cloud/dropbox` | The sync and circle transports on the user's own Dropbox, with no server, and the Dropbox sign-in |
 | `@consealdev/conseal/cloud/onedrive` | The sync and circle transports on the user's own personal OneDrive, with no server, and the Microsoft sign-in |
