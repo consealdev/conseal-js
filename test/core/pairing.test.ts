@@ -24,10 +24,25 @@ import * as conseal from '../../src/core/index.js';
 
 const CODE = /^[0-9]{6}$/;
 
-// WebKit's Linux build doesn't check that a point is on the curve when it imports it; Chromium, Firefox, Safari and
-// Node do. CI runs the WebKit project on Linux.
-const webKitOnLinux = typeof navigator !== 'undefined'
-    && /Linux/.test(navigator.userAgent) && /AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium/.test(navigator.userAgent);
+/**
+ * Whether this engine refuses a P-256 point that is off the curve when it imports it. Chromium, Firefox, Safari and
+ * Node do. WebKit's Linux build, which CI runs, doesn't, and its user agent names macOS, so ask the engine itself.
+ */
+async function importChecksPoints(): Promise<boolean>
+{
+    const pair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+    const point = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
+    point[20] = point[20]! ^ 0x01;
+    try
+    {
+        await crypto.subtle.importKey('raw', point, { name: 'ECDH', namedCurve: 'P-256' }, true, []);
+        return false;
+    }
+    catch
+    {
+        return true;
+    }
+}
 
 function text(value: string): ArrayBuffer
 {
@@ -170,7 +185,8 @@ describe('encodePairingOffer and decodePairingOffer', () => {
         await expect(decodePairingOffer(encoded.slice(0, -4))).rejects.toThrow(/145 bytes/);
     });
 
-    it.skipIf(webKitOnLinux)('rejects a point that is not on P-256', async () => {
+    it('rejects a point that is not on P-256, where the engine checks it', async (context) => {
+        if (!await importChecksPoints()) context.skip();
         const encoded = await encodePairingOffer((await createPairingOffer()).offer);
         const bytes = fromBase64Url(encoded.slice('conseal-pairing:v1:'.length));
         bytes[16 + 20] = bytes[16 + 20]! ^ 0x01; // a byte of x: the point leaves the curve
