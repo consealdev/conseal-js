@@ -76,8 +76,10 @@ export {
     decodePairingOffer,
     acceptPairingOffer,
     completePairing,
+    confirmPairing,
+    openPairingAcceptance,
     sealPairingItem,
     openPairingItem,
     hashPairingToken,
 } from './pairing.js';
-export type { PairingOffer, PendingPairing, PairingRole, PairingSession } from './pairing.js';
+export type { PairingOffer, PendingPairing, PairingAcceptance, PairingRole, PairingSession } from './pairing.js';
