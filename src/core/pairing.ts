@@ -46,9 +46,10 @@
  * when the outside device took this device's public key. An outside device that
  * paired with someone else sends a proof that doesn't open there, and the user's
  * device shows no code at all. So the user's device shows its code only after
- * the outside device has taken its one key: no one can choose a key to match a
- * code they saw. The user must confirm on the outside device that their device
- * shows the same code before it shows or sends anything else.
+ * the outside device has taken its one key, and completePairing takes no second
+ * key for the same pending pairing: no one can choose a key to match a code they
+ * saw. The user must confirm on the outside device that their device shows the
+ * same code before it shows or sends anything else.
  *
  * The token never leaves the outside device but in its requests to the relay.
  * The offer carries only its SHA-256, so someone who saw the QR code can't act
@@ -151,6 +152,9 @@ interface AcceptanceKeys
 // Each acceptance's keys and code, out of the app's reach until confirmPairing
 const acceptances = new WeakMap<PairingAcceptance, AcceptanceKeys>();
 
+// Each pending pairing completePairing was called for: it takes no other key
+const completed = new WeakSet<PendingPairing>();
+
 // ---------- The outside device ----------
 
 /**
@@ -181,15 +185,17 @@ export async function createPairingOffer(): Promise<{ offer: PairingOffer; token
  * Derives the session from its own private key and that public key, and seals
  * the proof: an empty item that opens on the accepting device only if this is
  * its public key. Send the proof through the relay as the session's first item,
- * and show the session's code. Call this once for an offer: the outside device
- * takes the first public key the relay gives it, never another.
+ * and show the session's code. Pass the first public key the relay gives. A
+ * pending pairing takes one key: a second call throws, with the same key too,
+ * and so does a call after one that threw. Keep the session and proof the first
+ * call gave.
  *
  * Until the user confirms that the accepting device shows the same code, show
  * nothing the session brings and send nothing else. A device that shows no
  * code, or another one, means the outside device paired with someone else;
  * drop the session then.
  *
- * @throws TypeError when the public key isn't an ECDH P-256 key
+ * @throws TypeError when the public key isn't an ECDH P-256 key, or completePairing was called for this pending pairing before
  */
 export async function completePairing(
     pending: PendingPairing,
@@ -197,6 +203,12 @@ export async function completePairing(
 ): Promise<{ session: PairingSession; proof: ArrayBuffer }>
 {
     const { offer } = pending;
+    // Marked before the first await, so two calls at once can't both take a key
+    if (completed.has(pending))
+    {
+        throw new TypeError('completePairing: already called for this pending pairing, which takes one public key');
+    }
+    completed.add(pending);
     const secrets = await deriveSecrets('completePairing', offer, pending.privateKey, accepterPublicKey);
     const session: PairingSession = {
         requestId: offer.requestId,

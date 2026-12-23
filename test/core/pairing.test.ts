@@ -420,6 +420,37 @@ describe('an onlooker who accepts the offer first', () => {
     });
 });
 
+describe('completePairing takes one public key for a pending pairing', () => {
+    it('refuses a second key, so a relay can\'t hand over one chosen to match the code the user\'s device shows', async () => {
+        const { offer, pending } = await createPairingOffer();
+        const real = await acceptPairingOffer(offer, await generateAesKey());
+        const { session: offerer, proof } = await completePairing(pending, real.publicKey);
+        const relay = await relayKeyPair();
+        await expect(completePairing(pending, relay.publicKey)).rejects.toThrow(/already called/);
+        await expect(completePairing(pending, real.publicKey)).rejects.toThrow(/already called/);
+        expect((await confirmPairing(real.acceptance, proof)).code).toBe(offerer.code);
+    });
+
+    it('takes the key of only one of two calls at once', async () => {
+        const { offer, pending } = await createPairingOffer();
+        const real = await acceptPairingOffer(offer, await generateAesKey());
+        const relay = await relayKeyPair();
+        const results = await Promise.allSettled([
+            completePairing(pending, real.publicKey),
+            completePairing(pending, relay.publicKey),
+        ]);
+        expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+        expect(results.filter(result => result.status === 'rejected')).toHaveLength(1);
+    });
+
+    it('is spent by a call whose key was refused', async () => {
+        const { offer, pending } = await createPairingOffer();
+        const real = await acceptPairingOffer(offer, await generateAesKey());
+        await expect(completePairing(pending, { kty: 'oct', k: 'AAAA' })).rejects.toThrow(TypeError);
+        await expect(completePairing(pending, real.publicKey)).rejects.toThrow(/already called/);
+    });
+});
+
 describe('acceptPairingOffer and completePairing', () => {
     it('reject an offer whose secret has the wrong length', async () => {
         const { offer } = await createPairingOffer();
