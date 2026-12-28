@@ -14,7 +14,7 @@ License inquiries: license@conseal.dev
 "The Software" means conseal's SDKs, in source and built form:
 
 - conseal-js, published as `@consealdev/conseal`, including its `/sync` and `/ui` entry points
-- conseal-dotnet, the sync backend, published as `ConsealDev.Conseal`
+- conseal-dotnet, the sync backend, published as `Conseal`
 
 One commercial license covers both SDKs. The conseal spec is published separately under the MIT License and needs no commercial license.
 

@@ -33,7 +33,7 @@ export interface FetchSyncTransportOptions extends FetchTransportOptions
 
 /**
  * A `SyncTransport` over `fetch`, for the sync routes of conseal-sync-spec (`openapi.yaml`), which a backend such as
- * `ConsealDev.ConsealSync` serves. The app's `fetch` carries its sign-in, and every request names this device in
+ * the .NET package `Conseal` serves. The app's `fetch` carries its sign-in, and every request names this device in
  * `Conseal-Device-Id`; a blob's bytes go to and from object storage directly, through the URLs the server presigns.
  *
  * Every method throws `SyncTransportError` for an answer that isn't a success, with the status, the body's `code` and

@@ -25,7 +25,7 @@ import {
 
 /**
  * A `CircleTransport` over `fetch`, for the circle routes of conseal-sync-spec (`circle.yaml`), which a backend such as
- * `ConsealDev.ConsealSync` serves. The app's `fetch` carries its sign-in.
+ * the .NET package `Conseal` serves. The app's `fetch` carries its sign-in.
  *
  * The reads that can find nothing return undefined for the contract's answer that says so: `getCommitment` for
  * `no_circle`, and `getWrappedAek` for `unknown_device` and `device_revoked`. Otherwise every method throws
