@@ -129,7 +129,7 @@ describe('FetchSyncTransport', () => {
     });
 
     it.each(Object.keys(ROUTES))('carries Retry-After from a busy server on %s', async route => {
-        // ConsealDev.ConsealSync answers a store that stays busy with a bare 503.
+        // The .NET package Conseal answers a store that stays busy with a bare 503.
         const { transport: t } = transport(() => ({ status: 503, headers: { 'Retry-After': '1' } }));
 
         await expect(ROUTES[route]?.(t)).rejects.toMatchObject({ status: 503, code: undefined, retryAfter: 1 });
